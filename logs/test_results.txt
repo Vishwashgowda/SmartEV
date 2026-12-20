@@ -1,0 +1,189 @@
+gcc -Wall -Wextra -Werror -std=c11 -g -Iinclude tests/can_test.c build/battery.o build/can.o build/controller.o build/diagnostics.o build/ipc.o build/log.o build/navigation.o build/obstacle.o build/pid.o build/safety.o build/scenario.o build/scheduler.o build/security.o build/sensor_simulator.o build/thermal.o build/v2v.o build/vehicle_model.o -o build/can_test
+gcc -Wall -Wextra -Werror -std=c11 -g -Iinclude tests/modules_test.c build/battery.o build/can.o build/controller.o build/diagnostics.o build/ipc.o build/log.o build/navigation.o build/obstacle.o build/pid.o build/safety.o build/scenario.o build/scheduler.o build/security.o build/sensor_simulator.o build/thermal.o build/v2v.o build/vehicle_model.o -o build/modules_test
+./build/can_test
+
+===== SmartEV CAN TEST =====
+  PASS  checksum formula
+  PASS  valid speed frame updates the speed
+  PASS  unknown ID 0x666 rejected
+  PASS  wrong length for a known ID rejected
+  PASS  length above 8 rejected without reading past the data
+  PASS  invalid checksum rejected
+  PASS  missing frame rejected
+  PASS  rejected frames changed no data
+[t=000] [SECURITY] FLOOD detected: 8 frames of ID 0x100 in one tick (limit 5), all rejected
+  PASS  8 frames of one ID are one flood
+  PASS  flooded frames did not change the speed
+  PASS  other IDs still work during a flood
+  PASS  5 frames are still allowed
+[t=000] [SECURITY] FLOOD detected: 6 frames of ID 0x100 in one tick (limit 5), all rejected
+  PASS  6 frames are a flood
+13 checks, 0 failed
+./build/modules_test
+
+===== SmartEV MODULE TESTS =====
+
+PID
+  PASS  PWM stays within 0..100 %
+  PASS  settles at 90 km/h
+  PASS  overshoot below 5 km/h
+  PASS  output is 0 % when far too fast
+
+Battery
+  PASS  100 A for 10 s uses 0.556 % of 50 Ah
+  PASS  21 %: not low after 1 tick
+  PASS  21 %: low after 2 ticks
+  PASS  regeneration adds 0.02 % per km/h, limit stays latched
+  PASS  exactly 20 % is not low
+  PASS  charge is capped at 100 %
+  PASS  charge never goes below 0 %
+
+Obstacle
+  PASS  fused distance is 18.2 m
+  PASS  TTC is 1.82 s
+  PASS  brakes below 2 s
+  PASS  does not brake at exactly 2 s
+  PASS  no closing speed: TTC infinite
+  PASS  disagreeing sensors: nearer one is used
+
+Navigation
+  PASS  initial route has 14 moves
+  PASS  initial route uses cell (4,7)
+  PASS  20 s of driving is 4 cells
+  PASS  a stopped car does not change cell
+  PASS  replanned from the current cell, 18 moves
+  PASS  new route has single steps through open cells only
+  PASS  closure outside the map is refused
+  PASS  following the new route reaches (7,7)
+  PASS  no route when the start is enclosed
+  PASS  GPS formulas
+
+Thermal and diagnostics
+  PASS  fan stays off at 85 C going up
+  PASS  fan on at 90 C
+  PASS  fan stays on at 85 C going down
+  PASS  fan off at 80 C
+  PASS  battery fault only above 60 C
+  PASS  a fault code is stored only once
+  PASS  the list holds several codes
+  PASS  0x0A7E is shown as P0A7E
+[t=000] [OBD] PID 0x0D vehicle speed   : 53 km/h
+  PASS  PID 0x0D returns the speed
+[t=000] [OBD] PID 0x05 coolant temp    : 78 C
+  PASS  PID 0x05 returns coolant + 40
+[t=000] [OBD] PID 0x5B battery charge  : 60.0 %
+  PASS  PID 0x5B returns charge x 255 / 100
+  PASS  clearing refused above 60 C
+  PASS  clearing allowed at 60 C
+
+Safety arbitration
+  PASS  1. battery fault: STOPPED
+  PASS  2. obstacle: BRAKE
+  PASS  3. V2V warning: SLOW, 20 km/h
+  PASS  4. low battery: SLOW, 30 km/h
+  PASS  5. driver request: CRUISE, 90 km/h
+  PASS  a limit never raises the driver's speed
+
+Scheduler and speed plausibility
+  PASS  period 5 runs 15 times in 0..70 s
+  PASS  emergency braking plausible
+  PASS  40 -> 200 not plausible
+
+V2V over UDP
+  PASS  socket bound to 127.0.0.1
+  PASS  no packet: no warning and no blocking
+[t=000] [V2V] Packet dropped: 6 bytes, not a BRAKE warning
+[t=000] [V2V] Packet dropped: 5 bytes, not a BRAKE warning
+[t=000] [V2V] Packet dropped: 2 bytes, not a BRAKE warning
+  PASS  other packets dropped
+[t=000] [V2V] Warning received over UDP: BRAKE
+  PASS  BRAKE accepted
+
+53 checks, 0 failed
+./tests/integration_test.sh ./smartev
+
+===== SmartEV INTEGRATION TESTS =====
+
+Default drive, 80 % SOC
+  PASS  program ended normally
+  PASS  M1 dashboard every 5 s
+  PASS  M1 CRUISE at t=0
+  PASS  M1 music playing
+  PASS  M1 about 40 km/h at t=10
+  PASS  M2 about 90 km/h at t=20
+  PASS  M2 overspeed warning above 80 km/h
+  PASS  M3 fused distance 18.20 m
+  PASS  M3 TTC 1.82 s at t=20
+  PASS  M3 BRAKE during obstacle
+  PASS  M3 music muted
+  PASS  M3 stopped at t=25
+  PASS  M3 regenerative braking
+  PASS  M3 resumes at t=30
+  PASS  M4 closure at t=25
+  PASS  M4 new route
+  PASS  M4 new route avoids (4,7)
+  PASS  M4 gps.csv has header and 15 rows
+  PASS  M4 gps.csv coordinates
+  PASS  M5 other packet dropped
+  PASS  M5 warning at t=35
+  PASS  M5 slows to 20 km/h
+  PASS  M5 ends after 5 s
+  PASS  M5 about 20 km/h at t=40
+  PASS  M6 fan on at t=45
+  PASS  M6 fan off at t=50
+  PASS  M6 fan switched only twice
+  PASS  M6 P0A7E stored
+  PASS  M6 STOPPED during fault
+  PASS  M6 speed 0 during fault
+  PASS  M6 OBD speed
+  PASS  M6 OBD coolant
+  PASS  M6 OBD battery
+  PASS  M6 OBD fault code
+  PASS  M6 clear refused while hot
+  PASS  M6 resumes at t=65
+  PASS  M7 unknown ID
+  PASS  M7 wrong length
+  PASS  M7 flood
+  PASS  M7 checksum
+  PASS  M7 exactly the 11 bad frames rejected
+
+Repeatability
+  PASS  program ended normally
+  PASS  two runs give the same output
+
+21 % SOC
+  PASS  program ended normally
+  PASS  limit triggered at 19.89 %
+  PASS  limited to 30 km/h
+  PASS  SLOW although the driver asks for 90 km/h
+  PASS  about 30 km/h at t=15
+  PASS  target stays 30 km/h after the 90 km/h request
+  PASS  empty battery is handled
+
+Combined safety events
+  PASS  program ended normally
+  PASS  V2V beats low battery
+  PASS  obstacle beats V2V
+  PASS  battery fault beats obstacle
+  PASS  overridden request is reported
+  PASS  stays stopped when the obstacle clears
+  PASS  stays stopped until the code is cleared
+  PASS  then low battery applies
+
+Sensor plausibility (original enhancement)
+  PASS  program ended normally
+  PASS  false 200 km/h rejected
+  PASS  false 0 km/h rejected
+  PASS  speed kept during the attack
+  PASS  mismatch found
+  PASS  brakes although one sensor is blind
+
+Errors
+  PASS  initial SOC 'abc' refused
+  PASS  initial SOC '101' refused
+  PASS  initial SOC '-5' refused
+  PASS  missing scenario file
+  PASS  invalid scenario file
+  PASS  unwritable GPS file reported
+
+70 checks, 0 failed

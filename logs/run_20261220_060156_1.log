@@ -1,0 +1,245 @@
+
+====================================
+       SmartEV Vehicle Controller
+       The 70-Second Drive
+====================================
+V2V receiver     : UDP 127.0.0.1:5005
+[t=000] [DRIVER] Requests 40 km/h
+[t=000] [DRIVER] Music on
+[t=000] [BATTERY] Initial charge 80.0 %
+[t=000] [SAFETY] No safety restriction active
+[t=000] [SAFETY] Priority: 5 (DRIVER REQUEST)
+[t=000] [CONTROLLER] State: STOPPED -> CRUISE, target 40 km/h
+[t=000] [MEDIA] Music PLAYING
+[t=000] [NAV] Initial route: 14 moves (0,0)(0,1)(0,2)(0,3)(0,4)(0,5)(0,6)(0,7)(1,7)(2,7)(3,7)(4,7)(5,7)(6,7)(7,7)
++---------------- SmartEV  t =   0 s ----------------
+| Speed    :   0.0 km/h  (target 40)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  80.0 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 75 C, fan off
+| Position : row 0, column 0
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=005] [NAV] Entered cell (0,1)
++---------------- SmartEV  t =   5 s ----------------
+| Speed    :  38.0 km/h  (target 40)
+| PWM duty :  33.0 %     (brake off)
+| Battery  :  77.2 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 75 C, fan off
+| Position : row 0, column 1
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=010] [DRIVER] Requests 90 km/h
+[t=010] [NAV] Entered cell (0,2)
++---------------- SmartEV  t =  10 s ----------------
+| Speed    :  41.0 km/h  (target 90)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  74.4 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 75 C, fan off
+| Position : row 0, column 2
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=015] [ATTACKER] Sending unknown ID 0x666
+[t=015] [ATTACKER] Sending speed frame with wrong length 2
+[t=015] [SECURITY] Frame REJECTED: UNKNOWN ID (ID 0x666, length 2, checksum 0x11)
+[t=015] [SECURITY] Frame REJECTED: WRONG LENGTH (ID 0x100, length 2, checksum 0x03)
+[t=015] [NAV] Entered cell (0,3)
++---------------- SmartEV  t =  15 s ----------------
+| Speed    :  82.0 km/h  (target 90)
+| PWM duty :  71.0 %     (brake off)
+| Battery  :  71.7 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 75 C, fan off
+| Position : row 0, column 3
+| Warnings : OVERSPEED SECURITY (0x081)
++----------------------------------------------------
+[t=016] [ATTACKER] Flooding: 8 speed frames in one tick
+[t=016] [SECURITY] FLOOD detected: 8 frames of ID 0x100 in one tick (limit 5), all rejected
+[t=017] [ATTACKER] Sending driver request 120 km/h, bad checksum
+[t=017] [SECURITY] Frame REJECTED: INVALID CHECKSUM (ID 0x110, length 1, checksum 0x97)
+[t=020] [SAFETY] Trigger: obstacle, LiDAR 18.0 m, camera 19.0 m, fused 18.20 m, closing 10.0 m/s
+[t=020] [SAFETY] Threshold: TTC 1.82 s is below 2.00 s
+[t=020] [SAFETY] Priority: 2 (OBSTACLE)
+[t=020] [CONTROLLER] State: CRUISE -> BRAKE, target 0 km/h
+[t=020] [MEDIA] Music MUTED
+[t=020] [NAV] Entered cell (0,4)
++---------------- SmartEV  t =  20 s ----------------
+| Speed    :  90.0 km/h  (target 0)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :  68.9 %     (32 C)
+| State    : BRAKE  (OBSTACLE)
+| Media    : MUTED
+| Coolant  : 75 C, fan off
+| Position : row 0, column 4
+| Warnings : OVERSPEED OBSTACLE (0x005)
++----------------------------------------------------
+[t=021] [BATTERY] Regenerative braking: -35 km/h gives +0.70 %, charge 69.59 %
+[t=022] [BATTERY] Regenerative braking: -33 km/h gives +0.66 %, charge 70.25 %
+[t=023] [BATTERY] Regenerative braking: -22 km/h gives +0.44 %, charge 70.69 %
+[t=025] [NAV] Road closed at (4,7), replanning from (0,4)
+[t=025] [NAV] New route: 18 moves (0,4)(0,3)(0,2)(0,1)(0,0)(1,0)(2,0)(2,1)(3,1)(4,1)(5,1)(6,1)(6,2)(6,3)(6,4)(6,5)(7,5)(7,6)(7,7)
++---------------- SmartEV  t =  25 s ----------------
+| Speed    :   0.0 km/h  (target 0)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :  70.7 %     (32 C)
+| State    : BRAKE  (OBSTACLE)
+| Media    : MUTED
+| Coolant  : 75 C, fan off
+| Position : row 0, column 4
+| Warnings : OBSTACLE (0x004)
++----------------------------------------------------
+[t=030] [SAFETY] No safety restriction active
+[t=030] [SAFETY] Priority: 5 (DRIVER REQUEST)
+[t=030] [CONTROLLER] State: BRAKE -> CRUISE, target 90 km/h
+[t=030] [MEDIA] Music PLAYING
++---------------- SmartEV  t =  30 s ----------------
+| Speed    :   0.0 km/h  (target 90)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  70.7 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 75 C, fan off
+| Position : row 0, column 4
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=033] [NAV] Entered cell (0,3)
+[t=034] [OTHER CAR] Sends UDP packet "SPEEDUP"
+[t=034] [V2V] Packet dropped: 7 bytes, not a BRAKE warning
+[t=035] [OTHER CAR] Sends UDP packet "BRAKE"
+[t=035] [V2V] Warning received over UDP: BRAKE
+[t=035] [SAFETY] Trigger: V2V BRAKE warning, limit 20 km/h for 5 s
+[t=035] [SAFETY] Priority: 3 (V2V WARNING)
+[t=035] [CONTROLLER] State: CRUISE -> SLOW, target 20 km/h
++---------------- SmartEV  t =  35 s ----------------
+| Speed    :  53.0 km/h  (target 20)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :  67.9 %     (32 C)
+| State    : SLOW  (V2V WARNING)
+| Media    : PLAYING
+| Coolant  : 75 C, fan off
+| Position : row 0, column 3
+| Warnings : V2V (0x008)
++----------------------------------------------------
+[t=036] [BATTERY] Regenerative braking: -18 km/h gives +0.36 %, charge 68.27 %
+[t=037] [BATTERY] Regenerative braking: -17 km/h gives +0.34 %, charge 68.61 %
+[t=038] [NAV] Entered cell (0,2)
+[t=040] [SAFETY] No safety restriction active
+[t=040] [SAFETY] Priority: 5 (DRIVER REQUEST)
+[t=040] [CONTROLLER] State: SLOW -> CRUISE, target 90 km/h
++---------------- SmartEV  t =  40 s ----------------
+| Speed    :  18.0 km/h  (target 90)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  66.9 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 75 C, fan off
+| Position : row 0, column 2
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=043] [NAV] Entered cell (0,1)
+[t=045] [THERMAL] Coolant 95 C: fan ON
++---------------- SmartEV  t =  45 s ----------------
+| Speed    :  67.0 km/h  (target 90)
+| PWM duty :  91.0 %     (brake off)
+| Battery  :  64.2 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 95 C, fan ON
+| Position : row 0, column 1
+| Warnings : COOLANT_HOT (0x010)
++----------------------------------------------------
+[t=048] [NAV] Entered cell (0,0)
+[t=050] [THERMAL] Coolant 78 C: fan OFF
++---------------- SmartEV  t =  50 s ----------------
+| Speed    :  86.0 km/h  (target 90)
+| PWM duty :  55.0 %     (brake off)
+| Battery  :  61.4 %     (32 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 78 C, fan off
+| Position : row 0, column 0
+| Warnings : OVERSPEED (0x001)
++----------------------------------------------------
+[t=053] [NAV] Entered cell (1,0)
+[t=055] [DIAG] Fault code P0A7E stored
+[t=055] [SAFETY] Trigger: battery temperature 65 C
+[t=055] [SAFETY] Threshold: 60 C, fault code P0A7E
+[t=055] [SAFETY] Priority: 1 (BATTERY FAULT)
+[t=055] [CONTROLLER] State: CRUISE -> STOPPED, target 0 km/h
+[t=055] [MEDIA] Music MUTED
++---------------- SmartEV  t =  55 s ----------------
+| Speed    :  90.0 km/h  (target 0)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :  58.6 %     (65 C)
+| State    : STOPPED  (BATTERY FAULT)
+| Media    : MUTED
+| Coolant  : 78 C, fan off
+| Position : row 1, column 0
+| Warnings : OVERSPEED BATTERY_HOT FAULT_CODE (0x061)
++----------------------------------------------------
+[t=056] [BATTERY] Regenerative braking: -36 km/h gives +0.72 %, charge 59.33 %
+[t=057] [BATTERY] Regenerative braking: -33 km/h gives +0.66 %, charge 59.99 %
+[t=058] [BATTERY] Regenerative braking: -21 km/h gives +0.42 %, charge 60.41 %
+[t=060] [OBD] PID 0x0D vehicle speed   : 0 km/h
+        response 0x7E8: 41 0D 00
+[t=060] [OBD] PID 0x05 coolant temp    : 78 C
+        response 0x7E8: 41 05 76
+[t=060] [OBD] PID 0x5B battery charge  : 60.4 %
+        response 0x7E8: 41 5B 9A
+[t=060] [OBD] Fault code : P0A7E (stored at t=55 s)
+        response 0x7E8: 43 01 0A 7E
++---------------- SmartEV  t =  60 s ----------------
+| Speed    :   0.0 km/h  (target 0)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :  60.4 %     (65 C)
+| State    : STOPPED  (BATTERY FAULT)
+| Media    : MUTED
+| Coolant  : 78 C, fan off
+| Position : row 1, column 0
+| Warnings : BATTERY_HOT FAULT_CODE (0x060)
++----------------------------------------------------
+[t=062] [OBD] Clear fault codes: REFUSED, battery 65 C is above 60 C
+        response 0x7E8: 7F 04 22
+[t=065] [OBD] Clear fault codes: ACCEPTED, battery 40 C
+        response 0x7E8: 44
+[t=065] [SAFETY] No safety restriction active
+[t=065] [SAFETY] Priority: 5 (DRIVER REQUEST)
+[t=065] [CONTROLLER] State: STOPPED -> CRUISE, target 90 km/h
+[t=065] [MEDIA] Music PLAYING
++---------------- SmartEV  t =  65 s ----------------
+| Speed    :   0.0 km/h  (target 90)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  60.4 %     (40 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 78 C, fan off
+| Position : row 1, column 0
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=066] [NAV] Entered cell (2,0)
++---------------- SmartEV  t =  70 s ----------------
+| Speed    :  53.0 km/h  (target 90)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  57.6 %     (40 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : PLAYING
+| Coolant  : 78 C, fan off
+| Position : row 2, column 0
+| Warnings : none (0x000)
++----------------------------------------------------
+
+===== Drive summary =====
+Final charge     : 57.63 %
+Final position   : row 2, column 0 (still on the way)
+Stored faults    : 0
+CAN accepted     : 436
+CAN rejected     : 11 (unknown ID 1, length 1, checksum 1, flood 8, implausible 0)
+Controller       : finished (parent, PID 11115)
+Sensor process   : finished (child, PID 11117)

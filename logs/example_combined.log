@@ -1,0 +1,158 @@
+
+====================================
+       SmartEV Vehicle Controller
+       The 70-Second Drive
+====================================
+V2V receiver     : UDP 127.0.0.1:55022
+[t=000] [DRIVER] Requests 60 km/h
+[t=000] [DRIVER] Music on
+[t=000] [BATTERY] Initial charge 15.0 %
+[t=000] [BATTERY] Charge 15.00 % is below 20 %
+[t=000] [SAFETY] Trigger: battery charge 15.00 %
+[t=000] [SAFETY] Threshold: 20 % (released at 25 %)
+[t=000] [SAFETY] Priority: 4 (LOW BATTERY)
+[t=000] [CONTROLLER] State: STOPPED -> SLOW, target 30 km/h
+[t=000] [MEDIA] Music PLAYING
+[t=000] [NAV] Initial route: 14 moves (0,0)(0,1)(0,2)(0,3)(0,4)(0,5)(0,6)(0,7)(1,7)(2,7)(3,7)(4,7)(5,7)(6,7)(7,7)
++---------------- SmartEV  t =   0 s ----------------
+| Speed    :   0.0 km/h  (target 30)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  15.0 %     (25 C)
+| State    : SLOW  (LOW BATTERY)
+| Media    : PLAYING
+| Coolant  : 25 C, fan off
+| Position : row 0, column 0
+| Warnings : LOW_BATTERY (0x002)
++----------------------------------------------------
+[t=005] [OTHER CAR] Sends UDP packet "BRAKE"
+[t=005] [V2V] Warning received over UDP: BRAKE
+[t=005] [SAFETY] Trigger: V2V BRAKE warning, limit 20 km/h for 5 s
+[t=005] [SAFETY] Priority: 3 (V2V WARNING)
+[t=005] [SAFETY] Overridden: LOW BATTERY
+[t=005] [CONTROLLER] State: SLOW -> SLOW, target 20 km/h
+[t=005] [NAV] Entered cell (0,1)
++---------------- SmartEV  t =   5 s ----------------
+| Speed    :  31.0 km/h  (target 20)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :  12.2 %     (25 C)
+| State    : SLOW  (V2V WARNING)
+| Media    : PLAYING
+| Coolant  : 25 C, fan off
+| Position : row 0, column 1
+| Warnings : LOW_BATTERY V2V (0x00A)
++----------------------------------------------------
+[t=006] [BATTERY] Regenerative braking: -13 km/h gives +0.26 %, charge 12.48 %
+[t=007] [SAFETY] Trigger: obstacle, LiDAR 18.0 m, camera 19.0 m, fused 18.20 m, closing 10.0 m/s
+[t=007] [SAFETY] Threshold: TTC 1.82 s is below 2.00 s
+[t=007] [SAFETY] Priority: 2 (OBSTACLE)
+[t=007] [SAFETY] Overridden: V2V WARNING
+[t=007] [SAFETY] Overridden: LOW BATTERY
+[t=007] [CONTROLLER] State: SLOW -> BRAKE, target 0 km/h
+[t=007] [MEDIA] Music MUTED
+[t=008] [BATTERY] Regenerative braking: -19 km/h gives +0.38 %, charge 12.31 %
+[t=009] [DIAG] Fault code P0A7E stored
+[t=009] [SAFETY] Trigger: battery temperature 65 C
+[t=009] [SAFETY] Threshold: 60 C, fault code P0A7E
+[t=009] [SAFETY] Priority: 1 (BATTERY FAULT)
+[t=009] [SAFETY] Overridden: OBSTACLE
+[t=009] [SAFETY] Overridden: V2V WARNING
+[t=009] [SAFETY] Overridden: LOW BATTERY
+[t=009] [CONTROLLER] State: BRAKE -> STOPPED, target 0 km/h
++---------------- SmartEV  t =  10 s ----------------
+| Speed    :   0.0 km/h  (target 0)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :  12.3 %     (65 C)
+| State    : STOPPED  (BATTERY FAULT)
+| Media    : MUTED
+| Coolant  : 25 C, fan off
+| Position : row 0, column 1
+| Warnings : LOW_BATTERY BATTERY_HOT FAULT_CODE (0x062)
++----------------------------------------------------
+[t=015] [OBD] Clear fault codes: ACCEPTED, battery 40 C
+        response 0x7E8: 44
+[t=015] [SAFETY] Trigger: battery charge 12.31 %
+[t=015] [SAFETY] Threshold: 20 % (released at 25 %)
+[t=015] [SAFETY] Priority: 4 (LOW BATTERY)
+[t=015] [CONTROLLER] State: STOPPED -> SLOW, target 30 km/h
+[t=015] [MEDIA] Music PLAYING
++---------------- SmartEV  t =  15 s ----------------
+| Speed    :   0.0 km/h  (target 30)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  12.3 %     (40 C)
+| State    : SLOW  (LOW BATTERY)
+| Media    : PLAYING
+| Coolant  : 25 C, fan off
+| Position : row 0, column 1
+| Warnings : LOW_BATTERY (0x002)
++----------------------------------------------------
+[t=018] [NAV] Entered cell (0,2)
++---------------- SmartEV  t =  20 s ----------------
+| Speed    :  31.0 km/h  (target 30)
+| PWM duty :  20.0 %     (brake off)
+| Battery  :   9.5 %     (40 C)
+| State    : SLOW  (LOW BATTERY)
+| Media    : PLAYING
+| Coolant  : 25 C, fan off
+| Position : row 0, column 2
+| Warnings : LOW_BATTERY (0x002)
++----------------------------------------------------
+[t=023] [NAV] Entered cell (0,3)
++---------------- SmartEV  t =  25 s ----------------
+| Speed    :  31.0 km/h  (target 30)
+| PWM duty :  16.0 %     (brake off)
+| Battery  :   6.8 %     (40 C)
+| State    : SLOW  (LOW BATTERY)
+| Media    : PLAYING
+| Coolant  : 25 C, fan off
+| Position : row 0, column 3
+| Warnings : LOW_BATTERY (0x002)
++----------------------------------------------------
+[t=028] [NAV] Entered cell (0,4)
++---------------- SmartEV  t =  30 s ----------------
+| Speed    :  30.0 km/h  (target 30)
+| PWM duty :  17.0 %     (brake off)
+| Battery  :   4.0 %     (40 C)
+| State    : SLOW  (LOW BATTERY)
+| Media    : PLAYING
+| Coolant  : 25 C, fan off
+| Position : row 0, column 4
+| Warnings : LOW_BATTERY (0x002)
++----------------------------------------------------
+[t=033] [NAV] Entered cell (0,5)
++---------------- SmartEV  t =  35 s ----------------
+| Speed    :  30.0 km/h  (target 30)
+| PWM duty :  15.0 %     (brake off)
+| Battery  :   1.2 %     (40 C)
+| State    : SLOW  (LOW BATTERY)
+| Media    : PLAYING
+| Coolant  : 25 C, fan off
+| Position : row 0, column 5
+| Warnings : LOW_BATTERY (0x002)
++----------------------------------------------------
+[t=038] [BATTERY] EMPTY: no energy left for the motor
+[t=038] [SAFETY] Trigger: battery charge 0.00 %
+[t=038] [SAFETY] Battery was fully discharged: stopped until recharged
+[t=038] [SAFETY] Priority: 4 (LOW BATTERY)
+[t=038] [CONTROLLER] State: SLOW -> STOPPED, target 0 km/h
+[t=038] [MEDIA] Music MUTED
+[t=038] [NAV] Entered cell (0,6)
+[t=039] [BATTERY] Regenerative braking: -30 km/h gives +0.60 %, charge 0.60 %
++---------------- SmartEV  t =  40 s ----------------
+| Speed    :   0.0 km/h  (target 0)
+| PWM duty :   0.0 %     (brake ON)
+| Battery  :   0.6 %     (40 C)
+| State    : STOPPED  (LOW BATTERY)
+| Media    : MUTED
+| Coolant  : 25 C, fan off
+| Position : row 0, column 6
+| Warnings : LOW_BATTERY BATTERY_EMPTY (0x202)
++----------------------------------------------------
+
+===== Drive summary =====
+Final charge     : 0.60 %
+Final position   : row 0, column 6 (still on the way)
+Stored faults    : 0
+CAN accepted     : 250
+CAN rejected     : 0 (unknown ID 0, length 0, checksum 0, flood 0, implausible 0)
+Controller       : finished (parent, PID 11092)
+Sensor process   : finished (child, PID 11094)
