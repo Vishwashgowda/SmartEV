@@ -3,7 +3,7 @@
        SmartEV Vehicle Controller
        The 70-Second Drive
 ====================================
-V2V receiver     : UDP 127.0.0.1:55022
+V2V receiver     : UDP 127.0.0.1:44448
 [t=000] [DRIVER] Requests 60 km/h
 [t=000] [DRIVER] Music on
 [t=000] [BATTERY] Initial charge 15.0 %
@@ -22,10 +22,11 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 0
+| Health   : DEGRADED  (sensors NORMAL, battery DEGRADED, network NORMAL)
 | Warnings : LOW_BATTERY (0x002)
 +----------------------------------------------------
 [t=005] [OTHER CAR] Sends UDP packet "BRAKE"
-[t=005] [V2V] Warning received over UDP: BRAKE
+[t=005] [V2V] Warning received over UDP: BRAKE (sender 0x0101, sequence 1)
 [t=005] [SAFETY] Trigger: V2V BRAKE warning, limit 20 km/h for 5 s
 [t=005] [SAFETY] Priority: 3 (V2V WARNING)
 [t=005] [SAFETY] Overridden: LOW BATTERY
@@ -39,6 +40,7 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 1
+| Health   : DEGRADED  (sensors NORMAL, battery DEGRADED, network NORMAL)
 | Warnings : LOW_BATTERY V2V (0x00A)
 +----------------------------------------------------
 [t=006] [BATTERY] Regenerative braking: -13 km/h gives +0.26 %, charge 12.48 %
@@ -66,6 +68,7 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : MUTED
 | Coolant  : 25 C, fan off
 | Position : row 0, column 1
+| Health   : FAULT  (sensors NORMAL, battery FAULT, network NORMAL)
 | Warnings : LOW_BATTERY BATTERY_HOT FAULT_CODE (0x062)
 +----------------------------------------------------
 [t=015] [OBD] Clear fault codes: ACCEPTED, battery 40 C
@@ -83,6 +86,7 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 1
+| Health   : DEGRADED  (sensors NORMAL, battery DEGRADED, network NORMAL)
 | Warnings : LOW_BATTERY (0x002)
 +----------------------------------------------------
 [t=018] [NAV] Entered cell (0,2)
@@ -94,6 +98,7 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 2
+| Health   : DEGRADED  (sensors NORMAL, battery DEGRADED, network NORMAL)
 | Warnings : LOW_BATTERY (0x002)
 +----------------------------------------------------
 [t=023] [NAV] Entered cell (0,3)
@@ -105,6 +110,7 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 3
+| Health   : DEGRADED  (sensors NORMAL, battery DEGRADED, network NORMAL)
 | Warnings : LOW_BATTERY (0x002)
 +----------------------------------------------------
 [t=028] [NAV] Entered cell (0,4)
@@ -116,6 +122,7 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 4
+| Health   : DEGRADED  (sensors NORMAL, battery DEGRADED, network NORMAL)
 | Warnings : LOW_BATTERY (0x002)
 +----------------------------------------------------
 [t=033] [NAV] Entered cell (0,5)
@@ -127,12 +134,14 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 5
+| Health   : DEGRADED  (sensors NORMAL, battery DEGRADED, network NORMAL)
 | Warnings : LOW_BATTERY (0x002)
 +----------------------------------------------------
 [t=038] [BATTERY] EMPTY: no energy left for the motor
-[t=038] [SAFETY] Trigger: battery charge 0.00 %
-[t=038] [SAFETY] Battery was fully discharged: stopped until recharged
-[t=038] [SAFETY] Priority: 4 (LOW BATTERY)
+[t=038] [SAFETY] Trigger: battery fully discharged
+[t=038] [SAFETY] Recovery: none, the car must be recharged
+[t=038] [SAFETY] Priority: 1 (BATTERY EMPTY)
+[t=038] [SAFETY] Overridden: LOW BATTERY
 [t=038] [CONTROLLER] State: SLOW -> STOPPED, target 0 km/h
 [t=038] [MEDIA] Music MUTED
 [t=038] [NAV] Entered cell (0,6)
@@ -141,10 +150,11 @@ V2V receiver     : UDP 127.0.0.1:55022
 | Speed    :   0.0 km/h  (target 0)
 | PWM duty :   0.0 %     (brake ON)
 | Battery  :   0.6 %     (40 C)
-| State    : STOPPED  (LOW BATTERY)
+| State    : STOPPED  (BATTERY EMPTY)
 | Media    : MUTED
 | Coolant  : 25 C, fan off
 | Position : row 0, column 6
+| Health   : FAULT  (sensors NORMAL, battery FAULT, network NORMAL)
 | Warnings : LOW_BATTERY BATTERY_EMPTY (0x202)
 +----------------------------------------------------
 
@@ -153,6 +163,8 @@ Final charge     : 0.60 %
 Final position   : row 0, column 6 (still on the way)
 Stored faults    : 0
 CAN accepted     : 250
-CAN rejected     : 0 (unknown ID 0, length 0, checksum 0, flood 0, implausible 0)
-Controller       : finished (parent, PID 11092)
-Sensor process   : finished (child, PID 11094)
+CAN rejected     : 0 (unknown ID 0, length 0, checksum 0, flood 0,
+                   not authentic 0, old 0, duplicate 0, invalid value 0, implausible 0)
+V2V dropped      : 0
+Controller       : finished (parent, PID 9742)
+Sensor process   : finished (child, PID 9743)

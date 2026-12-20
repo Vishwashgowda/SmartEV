@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "controller.h"
@@ -15,11 +16,15 @@
 
 #define DEFAULT_SCENARIO "config/scenario.conf"
 #define DEFAULT_GPS_FILE "gps.csv"
+#define DEFAULT_TELEMETRY_FILE "telemetry.csv"
+#define CHILD_EXIT_WAIT_MS 2000 /* then a hanging child is ended by force */
 
 typedef struct
 {
     const char *scenario_path;
     const char *gps_path;
+    const char *telemetry_path;
+    bool check_only; /* -n: check the input, do not drive */
     int initial_soc; /* -1 = use the value from the scenario file */
 
 } Options;
@@ -28,12 +33,16 @@ static bool parse_options(int argc, char *argv[], Options *options)
 {
     int option;
 
-    while ((option = getopt(argc, argv, "c:g:")) != -1)
+    while ((option = getopt(argc, argv, "c:g:t:n")) != -1)
     {
         if (option == 'c')
             options->scenario_path = optarg;
         else if (option == 'g')
             options->gps_path = optarg;
+        else if (option == 't')
+            options->telemetry_path = optarg;
+        else if (option == 'n')
+            options->check_only = true;
         else
             return false;
     }
@@ -56,32 +65,55 @@ static bool parse_options(int argc, char *argv[], Options *options)
     return optind == argc;
 }
 
-/* Wait for the child and report whether it ended normally. */
+/*
+ * Wait for the child and report whether it ended normally. A child that still
+ * runs after the time limit is hanging and is ended, so we never wait forever.
+ */
 static bool wait_for_child(pid_t pid)
 {
+    const struct timespec pause = {0, 10 * 1000000L}; /* 10 ms */
     int status;
 
-    while (waitpid(pid, &status, 0) < 0)
+    for (int waited = 0; ; waited += 10)
     {
-        if (errno != EINTR)
+        pid_t result = waitpid(pid, &status, WNOHANG);
+
+        if (result == pid)
+            return WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS;
+
+        if (result < 0 && errno != EINTR)
         {
             perror("waitpid");
             return false;
         }
-    }
 
-    return WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS;
+        if (waited >= CHILD_EXIT_WAIT_MS)
+        {
+            printf("Sensor process does not end: terminating it\n");
+            kill(pid, SIGKILL);
+
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+
+            return false;
+        }
+
+        nanosleep(&pause, NULL);
+    }
 }
 
 int main(int argc, char *argv[])
 {
-    Options options = {DEFAULT_SCENARIO, DEFAULT_GPS_FILE, -1};
+    Options options = {.scenario_path = DEFAULT_SCENARIO,
+                       .gps_path = DEFAULT_GPS_FILE,
+                       .telemetry_path = DEFAULT_TELEMETRY_FILE,
+                       .initial_soc = -1};
     Scenario scenario;
 
     if (!parse_options(argc, argv, &options))
     {
-        fprintf(stderr, "Usage: %s [-c scenario] [-g gps.csv] [initial SOC]\n",
-                argv[0]);
+        fprintf(stderr, "Usage: %s [-c scenario] [-g gps.csv] "
+                "[-t telemetry.csv] [-n] [initial SOC]\n", argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -90,6 +122,9 @@ int main(int argc, char *argv[])
 
     if (options.initial_soc >= 0)
         scenario.initial_soc = (uint8_t)options.initial_soc;
+
+    if (options.check_only)
+        return EXIT_SUCCESS;
 
     printf("\n====================================\n");
     printf("       SmartEV Vehicle Controller\n");
@@ -101,9 +136,9 @@ int main(int argc, char *argv[])
 
     /* Bind before fork() so that the socket is ready before anyone sends. */
     uint16_t v2v_port = scenario.v2v_port;
-    int v2v_socket = v2v_open(&v2v_port);
+    V2vReceiver v2v;
 
-    if (v2v_socket < 0)
+    if (!v2v_open(&v2v, &v2v_port))
         return EXIT_FAILURE;
 
     int frames[2];   /* sensor simulator -> controller */
@@ -133,7 +168,7 @@ int main(int argc, char *argv[])
         /* Child: close the ends that belong to the controller. */
         close(frames[0]);
         close(commands[1]);
-        close(v2v_socket);
+        close(v2v.socket_fd);
 
         bool ok = sensor_simulator(frames[1], commands[0], &scenario,
                                    v2v_port);
@@ -150,12 +185,17 @@ int main(int argc, char *argv[])
     close(frames[1]);
     close(commands[0]);
 
-    bool controller_ok = controller_run(frames[0], commands[1], v2v_socket,
-                                        &scenario, options.gps_path);
+    const ControllerSetup setup = {.frames_fd = frames[0],
+                                   .commands_fd = commands[1],
+                                   .v2v = v2v,
+                                   .scenario = &scenario,
+                                   .gps_path = options.gps_path,
+                                   .telemetry_path = options.telemetry_path};
+    bool controller_ok = controller_run(&setup);
 
     close(frames[0]);
     close(commands[1]);
-    close(v2v_socket);
+    close(v2v.socket_fd);
 
     bool child_ok = wait_for_child(pid);
 

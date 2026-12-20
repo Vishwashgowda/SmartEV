@@ -1,0 +1,120 @@
+
+====================================
+       SmartEV Vehicle Controller
+       The 70-Second Drive
+====================================
+V2V receiver     : UDP 127.0.0.1:44212
+[t=000] [DRIVER] Requests 50 km/h
+[t=000] [BATTERY] Initial charge 80.0 %
+[t=000] [SAFETY] No safety restriction active
+[t=000] [SAFETY] Priority: 5 (DRIVER REQUEST)
+[t=000] [CONTROLLER] State: STOPPED -> CRUISE, target 50 km/h
+[t=000] [NAV] Initial route: 14 moves (0,0)(0,1)(0,2)(0,3)(0,4)(0,5)(0,6)(0,7)(1,7)(2,7)(3,7)(4,7)(5,7)(6,7)(7,7)
++---------------- SmartEV  t =   0 s ----------------
+| Speed    :   0.0 km/h  (target 50)
+| PWM duty : 100.0 %     (brake off)
+| Battery  :  80.0 %     (25 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : OFF
+| Coolant  : 25 C, fan off
+| Position : row 0, column 0
+| Health   : NORMAL  (sensors NORMAL, battery NORMAL, network NORMAL)
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=005] [NAV] Entered cell (0,1)
++---------------- SmartEV  t =   5 s ----------------
+| Speed    :  45.0 km/h  (target 50)
+| PWM duty :  42.0 %     (brake off)
+| Battery  :  77.2 %     (25 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : OFF
+| Coolant  : 25 C, fan off
+| Position : row 0, column 1
+| Health   : NORMAL  (sensors NORMAL, battery NORMAL, network NORMAL)
+| Warnings : none (0x000)
++----------------------------------------------------
+[t=010] [ATTACKER] Sending well-formed speed frame: 20 km/h
+[t=010] [SECURITY] Frame REJECTED: NOT AUTHENTIC (ID 0x100, length 7, checksum 0x68)
+[t=010] [NAV] Entered cell (0,2)
++---------------- SmartEV  t =  10 s ----------------
+| Speed    :  50.0 km/h  (target 50)
+| PWM duty :  28.0 %     (brake off)
+| Battery  :  74.4 %     (25 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : OFF
+| Coolant  : 25 C, fan off
+| Position : row 0, column 2
+| Health   : DEGRADED  (sensors NORMAL, battery NORMAL, network DEGRADED)
+| Warnings : SECURITY (0x080)
++----------------------------------------------------
+[t=011] [ATTACKER] Sending well-formed speed frame: 20 km/h
+[t=011] [SECURITY] Frame REJECTED: NOT AUTHENTIC (ID 0x100, length 7, checksum 0x73)
+[t=012] [ATTACKER] Sending well-formed speed frame: 20 km/h
+[t=012] [SECURITY] Frame REJECTED: NOT AUTHENTIC (ID 0x100, length 7, checksum 0xF3)
+[t=013] [ATTACKER] Sending well-formed speed frame: 20 km/h
+[t=013] [SECURITY] Frame REJECTED: NOT AUTHENTIC (ID 0x100, length 7, checksum 0x6E)
+[t=015] [NAV] Entered cell (0,3)
++---------------- SmartEV  t =  15 s ----------------
+| Speed    :  50.0 km/h  (target 50)
+| PWM duty :  26.0 %     (brake off)
+| Battery  :  71.7 %     (25 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : OFF
+| Coolant  : 25 C, fan off
+| Position : row 0, column 3
+| Health   : DEGRADED  (sensors NORMAL, battery NORMAL, network DEGRADED)
+| Warnings : SECURITY (0x080)
++----------------------------------------------------
+[t=016] [ATTACKER] Repeating the recorded speed frame of the previous second
+[t=016] [SECURITY] Frame REJECTED: OLD MESSAGE (ID 0x100, length 7, checksum 0x6D)
+[t=018] [ATTACKER] Repeating the recorded speed frame of this second
+[t=018] [SECURITY] Frame REJECTED: DUPLICATE (ID 0x100, length 7, checksum 0xFB)
+[t=020] [DRIVER] Requests 200 km/h
+[t=020] [SECURITY] Frame REJECTED: INVALID VALUE (ID 0x110, length 7, checksum 0xA2)
+[t=020] [NAV] Entered cell (0,4)
++---------------- SmartEV  t =  20 s ----------------
+| Speed    :  50.0 km/h  (target 50)
+| PWM duty :  26.0 %     (brake off)
+| Battery  :  68.9 %     (25 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : OFF
+| Coolant  : 25 C, fan off
+| Position : row 0, column 4
+| Health   : DEGRADED  (sensors NORMAL, battery NORMAL, network DEGRADED)
+| Warnings : SECURITY (0x080)
++----------------------------------------------------
+[t=025] [NAV] Entered cell (0,5)
++---------------- SmartEV  t =  25 s ----------------
+| Speed    :  50.0 km/h  (target 50)
+| PWM duty :  25.0 %     (brake off)
+| Battery  :  66.1 %     (25 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : OFF
+| Coolant  : 25 C, fan off
+| Position : row 0, column 5
+| Health   : DEGRADED  (sensors NORMAL, battery NORMAL, network DEGRADED)
+| Warnings : SECURITY (0x080)
++----------------------------------------------------
+[t=030] [NAV] Entered cell (0,6)
++---------------- SmartEV  t =  30 s ----------------
+| Speed    :  50.0 km/h  (target 50)
+| PWM duty :  25.0 %     (brake off)
+| Battery  :  63.3 %     (25 C)
+| State    : CRUISE  (DRIVER REQUEST)
+| Media    : OFF
+| Coolant  : 25 C, fan off
+| Position : row 0, column 6
+| Health   : NORMAL  (sensors NORMAL, battery NORMAL, network NORMAL)
+| Warnings : none (0x000)
++----------------------------------------------------
+
+===== Drive summary =====
+Final charge     : 63.33 %
+Final position   : row 0, column 6 (still on the way)
+Stored faults    : 0
+CAN accepted     : 188
+CAN rejected     : 7 (unknown ID 0, length 0, checksum 0, flood 0,
+                   not authentic 4, old 1, duplicate 1, invalid value 1, implausible 0)
+V2V dropped      : 0
+Controller       : finished (parent, PID 9748)
+Sensor process   : finished (child, PID 9749)

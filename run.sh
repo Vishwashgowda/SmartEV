@@ -6,8 +6,9 @@
 #   ./run.sh 21         start with 21 % SOC
 #   ./run.sh -c FILE    run another scenario file
 #
-# The new log is logs/run.log and the new GPS track is gps.csv. The files from
-# the previous run are kept in logs/ with the time of that run in their name.
+# The new log is logs/run.log; gps.csv and telemetry.csv hold the route and one
+# row of data per second. The files from the previous run are kept in logs/ with
+# the time of that run in their name.
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -30,11 +31,15 @@ archive() {
 echo "== Building =="
 make                                # compiler errors stop the script here
 
+# Check the arguments first, so a typing mistake does not archive a good log.
+./smartev -n "$@"
+
 archive logs/run.log run log
 archive gps.csv gps csv
+archive telemetry.csv telemetry csv
 
 echo "== Running =="
 ./smartev "$@" 2>&1 | tee logs/run.log
 
 echo
-echo "Log: logs/run.log   GPS track: gps.csv"
+echo "Log: logs/run.log   GPS track: gps.csv   Telemetry: telemetry.csv"

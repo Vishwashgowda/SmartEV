@@ -1,5 +1,6 @@
-gcc -Wall -Wextra -Werror -std=c11 -g -Iinclude tests/can_test.c build/battery.o build/can.o build/controller.o build/diagnostics.o build/ipc.o build/log.o build/navigation.o build/obstacle.o build/pid.o build/safety.o build/scenario.o build/scheduler.o build/security.o build/sensor_simulator.o build/thermal.o build/v2v.o build/vehicle_model.o -o build/can_test
-gcc -Wall -Wextra -Werror -std=c11 -g -Iinclude tests/modules_test.c build/battery.o build/can.o build/controller.o build/diagnostics.o build/ipc.o build/log.o build/navigation.o build/obstacle.o build/pid.o build/safety.o build/scenario.o build/scheduler.o build/security.o build/sensor_simulator.o build/thermal.o build/v2v.o build/vehicle_model.o -o build/modules_test
+SmartEV test results, 20 December 2026, gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+
+$ make test
 ./build/can_test
 
 ===== SmartEV CAN TEST =====
@@ -11,14 +12,24 @@ gcc -Wall -Wextra -Werror -std=c11 -g -Iinclude tests/modules_test.c build/batte
   PASS  invalid checksum rejected
   PASS  missing frame rejected
   PASS  rejected frames changed no data
+  PASS  wrong tag rejected
+  PASS  changed value rejected although the checksum is correct
+  PASS  old frame rejected
+  PASS  speed outside the sensor range rejected
+  PASS  driver request of 121 km/h rejected, old request kept
+  PASS  driver request of 120 km/h accepted
+  PASS  first speed frame of a tick accepted
+  PASS  repeated frame rejected
+  PASS  second speed reading in one tick rejected
+  PASS  two closures in one tick are both kept
 [t=000] [SECURITY] FLOOD detected: 8 frames of ID 0x100 in one tick (limit 5), all rejected
   PASS  8 frames of one ID are one flood
   PASS  flooded frames did not change the speed
   PASS  other IDs still work during a flood
   PASS  5 frames are still allowed
-[t=000] [SECURITY] FLOOD detected: 6 frames of ID 0x100 in one tick (limit 5), all rejected
+[t=000] [SECURITY] FLOOD detected: 6 frames of ID 0x160 in one tick (limit 5), all rejected
   PASS  6 frames are a flood
-13 checks, 0 failed
+23 checks, 0 failed
 ./build/modules_test
 
 ===== SmartEV MODULE TESTS =====
@@ -45,6 +56,11 @@ Obstacle
   PASS  does not brake at exactly 2 s
   PASS  no closing speed: TTC infinite
   PASS  disagreeing sensors: nearer one is used
+  PASS  camera lost: LiDAR alone is used
+  PASS  LiDAR lost: camera alone is used
+  PASS  both lost is reported
+  PASS  closing speed lost: own speed is assumed (40 m / 25 m/s)
+  PASS  closing speed lost: keeps waiting in front of the obstacle
 
 Navigation
   PASS  initial route has 14 moves
@@ -73,33 +89,78 @@ Thermal and diagnostics
   PASS  PID 0x05 returns coolant + 40
 [t=000] [OBD] PID 0x5B battery charge  : 60.0 %
   PASS  PID 0x5B returns charge x 255 / 100
+[t=000] [OBD] PID 0x05 coolant temp    : 220 C
+  PASS  coolant of 220 C is limited to the largest byte
+[t=000] [OBD] PID 0x99 not supported
+  PASS  unknown PID refused
+[t=000] [OBD] Mode 0x09 not supported
+  PASS  unknown mode refused
+[t=000] [OBD] Clear fault codes: REFUSED, battery temperature is unknown
+  PASS  clearing refused while the battery temperature is unknown
   PASS  clearing refused above 60 C
   PASS  clearing allowed at 60 C
 
 Safety arbitration
   PASS  1. battery fault: STOPPED
+  PASS  1. speed sensor lost: STOPPED
+  PASS  1. battery temperature unknown: STOPPED
+  PASS  1. battery empty: STOPPED
   PASS  2. obstacle: BRAKE
+  PASS  2. both distance sensors lost: BRAKE
   PASS  3. V2V warning: SLOW, 20 km/h
   PASS  4. low battery: SLOW, 30 km/h
+  PASS  4. one distance sensor lost: SLOW, 50 km/h
   PASS  5. driver request: CRUISE, 90 km/h
   PASS  a limit never raises the driver's speed
+
+Sensor health
+  PASS  never received is not usable
+  PASS  first valid reading: NORMAL
+  PASS  1 missing: DEGRADED, still used
+  PASS  2 missing: FAULT
+  PASS  2 valid readings do not end the fault
+  PASS  3 valid readings in a row end the fault
+  PASS  the worst sensor decides the overall state
+
+Authentication
+  PASS  SipHash-2-4 matches the published example
+  PASS  different keys give different tags
+
+Pipe with time limit
+  PASS  pipe created
+  PASS  nothing sent: timeout instead of endless waiting
+  PASS  a frame arrives unchanged
+  PASS  half a frame is an error
+  PASS  closed pipe is recognised
 
 Scheduler and speed plausibility
   PASS  period 5 runs 15 times in 0..70 s
   PASS  emergency braking plausible
   PASS  40 -> 200 not plausible
+  PASS  tolerance is exactly 10 km/h
 
 V2V over UDP
   PASS  socket bound to 127.0.0.1
   PASS  no packet: no warning and no blocking
-[t=000] [V2V] Packet dropped: 6 bytes, not a BRAKE warning
-[t=000] [V2V] Packet dropped: 5 bytes, not a BRAKE warning
-[t=000] [V2V] Packet dropped: 2 bytes, not a BRAKE warning
-  PASS  other packets dropped
-[t=000] [V2V] Warning received over UDP: BRAKE
+[t=000] [V2V] A packet was sent but did not arrive
+  PASS  missing packet: waiting is limited
+[t=000] [V2V] Packet dropped: 15 bytes, not a BRAKE warning
+[t=000] [V2V] Packet dropped: 14 bytes, not a BRAKE warning
+[t=000] [V2V] Packet dropped: 11 bytes, not a BRAKE warning
+[t=000] [V2V] Packet dropped: 5 bytes, bad format
+  PASS  other packets dropped, also BRAKE without protection
+[t=000] [V2V] Warning received over UDP: BRAKE (sender 0x0101, sequence 4)
   PASS  BRAKE accepted
+  PASS  repeated packet refused
+  PASS  changed packet refused
+  PASS  unknown sender refused
+  PASS  packet older than 1 s refused
+  PASS  packet from the future refused
+  PASS  packet that is 1 s old accepted
+[t=000] [V2V] Warning received over UDP: BRAKE (sender 0x0101, sequence 6)
+  PASS  announced packet that arrives 50 ms late is still used
 
-53 checks, 0 failed
+90 checks, 0 failed
 ./tests/integration_test.sh ./smartev
 
 ===== SmartEV INTEGRATION TESTS =====
@@ -146,6 +207,10 @@ Default drive, 80 % SOC
   PASS  M7 flood
   PASS  M7 checksum
   PASS  M7 exactly the 11 bad frames rejected
+  PASS  M7 security warning still visible at t=25
+  PASS  M7 security warning ended at t=30
+  PASS  telemetry has header and 71 rows
+  PASS  telemetry shows the state at t=35
 
 Repeatability
   PASS  program ended normally
@@ -186,4 +251,191 @@ Errors
   PASS  invalid scenario file
   PASS  unwritable GPS file reported
 
-70 checks, 0 failed
+74 checks, 0 failed
+./tests/fault_test.sh ./smartev ./build/smartev_nomem
+
+===== SmartEV FAULT INJECTION TESTS =====
+
+H1: no memory for the fault code
+  PASS  program ended normally
+  PASS  storing really failed
+  PASS  STOPPED although nothing was stored
+  PASS  the car stands
+  PASS  still STOPPED when cool, until cleared
+  PASS  resumes after clearing
+
+H2: repeated false speed readings
+  PASS  program ended normally
+  PASS  rejections are counted
+  PASS  200 km/h still rejected after 8 s
+  PASS  200 km/h never believed
+  PASS  stops after 3 readings without trust
+  PASS  resumes after 3 good readings
+
+H3: missing sensors
+  PASS  program ended normally
+  PASS  speed missing: predicted at first
+  PASS  short gap does not stop the car
+  PASS  longer gap stops the car
+  PASS  not resumed too early
+  PASS  resumed after 3 readings
+  PASS  program ended normally
+  PASS  lasting flood stops the car
+  PASS  program ended normally
+  PASS  LiDAR lost: limited speed
+  PASS  limit is 50 km/h
+  PASS  obstacle found with the camera alone
+  PASS  both lost: BRAKE
+  PASS  normal again after recovery
+  PASS  program ended normally
+  PASS  closing speed lost: obstacle still found
+  PASS  waits although the car stands
+  PASS  program ended normally
+  PASS  battery temperature: short gap tolerated
+  PASS  then STOPPED
+  PASS  telemetry shows no value, not zero
+  PASS  clearing refused
+  PASS  resumed after recovery
+  PASS  coolant lost: fan on
+  PASS  coolant lost: car keeps driving
+
+H4: believable false messages
+  PASS  program ended normally
+  PASS  each attack has its reason
+  PASS  false 20 km/h never believed
+  PASS  M4: driver request of 200 km/h ignored
+
+M1: sensor process late, hanging, or gone
+  PASS  program ended normally
+  PASS  delay is noticed
+  PASS  drive continues after a late answer
+  PASS  ends with an error, without hanging
+  PASS  hanging process: ended within 5 s
+  PASS  fail-safe command sent
+  PASS  hanging process is terminated
+  PASS  ends with an error, without hanging
+  PASS  lost process is reported
+  PASS  fail-safe state entered
+
+M2: several closures in one second
+  PASS  program ended normally
+  PASS  first closure applied
+  PASS  last closure applied
+  PASS  closure outside the map ignored
+  PASS  planned once
+  PASS  new route avoids both cells
+
+M3: V2V attacks
+  PASS  program ended normally
+  PASS  wrong tag and unknown sender ignored
+  PASS  genuine warning accepted
+  PASS  recorded warning ignored
+  PASS  three packets dropped
+
+M5: battery empty during a V2V warning
+  PASS  program ended normally
+  PASS  V2V beats low battery
+  PASS  empty battery beats V2V
+  PASS  brakes work with an empty battery
+  PASS  the car stops instead of coasting
+  PASS  override is explained
+
+L2: run.sh checks its arguments first
+  PASS  wrong argument refused
+  PASS  previous log untouched
+
+L3: mistakes in scenario files
+  PASS  refused: at 5 coolant 80 extra
+  PASS  refused: at -1 media 0
+  PASS  refused: at 71 media 0
+  PASS  refused: at 5.5 media 0
+  PASS  refused: at 5 coolant nan
+  PASS  refused: at 5 coolant 12abc
+  PASS  refused: at 5 driver_speed 121
+  PASS  refused: at 5 driver_speed
+  PASS  refused: at 5 drop nothing 3
+  PASS  refused: set initial_soc 80.9
+  PASS  refused: set initial_soc 80 90
+  PASS  refused: set duration 300
+  PASS  refused: something else
+  PASS  refused: at 5 v2v AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+
+84 checks, 0 failed
+exit code: 0
+
+$ make sanitize   (summary)
+===== SmartEV CAN TEST =====
+23 checks, 0 failed
+===== SmartEV MODULE TESTS =====
+90 checks, 0 failed
+===== SmartEV INTEGRATION TESTS =====
+74 checks, 0 failed
+===== SmartEV FAULT INJECTION TESTS =====
+84 checks, 0 failed
+exit code: 0
+
+$ make coverage   (summary)
+23 checks, 0 failed
+90 checks, 0 failed
+74 checks, 0 failed
+84 checks, 0 failed
+File 'src/auth.c'
+Lines executed:100.00% of 50
+--
+File 'src/battery.c'
+Lines executed:100.00% of 25
+--
+File 'src/can.c'
+Lines executed:90.64% of 171
+--
+File 'src/controller.c'
+Lines executed:96.80% of 438
+--
+File 'src/diagnostics.c'
+Lines executed:100.00% of 104
+--
+File 'src/health.c'
+Lines executed:100.00% of 31
+--
+File 'src/ipc.c'
+Lines executed:77.14% of 35
+--
+File 'src/log.c'
+Lines executed:100.00% of 10
+--
+File 'src/main.c'
+Lines executed:89.53% of 86
+--
+File 'src/navigation.c'
+Lines executed:96.12% of 103
+--
+File 'src/obstacle.c'
+Lines executed:100.00% of 29
+--
+File 'src/pid.c'
+Lines executed:100.00% of 26
+--
+File 'src/safety.c'
+Lines executed:100.00% of 13
+--
+File 'src/scenario.c'
+Lines executed:97.30% of 111
+--
+File 'src/scheduler.c'
+Lines executed:100.00% of 10
+--
+File 'src/security.c'
+Lines executed:100.00% of 45
+--
+File 'src/sensor_simulator.c'
+Lines executed:97.69% of 216
+--
+File 'src/thermal.c'
+Lines executed:100.00% of 8
+--
+File 'src/v2v.c'
+Lines executed:86.92% of 107
+--
+File 'src/vehicle_model.c'
+Lines executed:100.00% of 5
+exit code: 0

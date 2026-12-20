@@ -21,6 +21,10 @@ static void record_rejection(SecurityStats *stats, const CanFrame *frame,
     {
         case CAN_ERR_UNKNOWN_ID: stats->unknown_id++;   break;
         case CAN_ERR_CHECKSUM:   stats->bad_checksum++; break;
+        case CAN_ERR_AUTH:       stats->not_authentic++; break;
+        case CAN_ERR_STALE:      stats->stale++;        break;
+        case CAN_ERR_DUPLICATE:  stats->duplicate++;    break;
+        case CAN_ERR_VALUE:      stats->invalid_value++; break;
         default:                 stats->wrong_length++; break;
     }
 
@@ -30,7 +34,8 @@ static void record_rejection(SecurityStats *stats, const CanFrame *frame,
 }
 
 uint32_t security_process_batch(SecurityStats *stats, const CanFrame *frames,
-                                size_t count, SensorData_t *out)
+                                size_t count, CanSession *session,
+                                SensorData_t *out)
 {
     uint32_t rejected = 0;
 
@@ -55,7 +60,7 @@ uint32_t security_process_batch(SecurityStats *stats, const CanFrame *frames,
             continue;
         }
 
-        CanStatus status = can_dispatch_frame(frame, out);
+        CanStatus status = can_dispatch_frame(frame, session, out);
 
         if (status == CAN_OK)
         {
@@ -71,17 +76,17 @@ uint32_t security_process_batch(SecurityStats *stats, const CanFrame *frames,
     return rejected;
 }
 
-bool security_speed_plausible(float previous, float current,
-                              uint32_t elapsed_seconds)
+bool security_speed_plausible(float predicted, float measured)
 {
-    float change = current - previous;
-    float limit = MAX_SPEED_STEP_KMH * (float)elapsed_seconds;
+    float difference = measured - predicted;
 
-    return change <= limit && change >= -limit;
+    return difference <= SPEED_TOLERANCE_KMH &&
+           difference >= -SPEED_TOLERANCE_KMH;
 }
 
 uint32_t security_total_rejected(const SecurityStats *stats)
 {
     return stats->unknown_id + stats->wrong_length + stats->bad_checksum +
-           stats->flooded + stats->implausible;
+           stats->flooded + stats->not_authentic + stats->stale +
+           stats->duplicate + stats->invalid_value + stats->implausible;
 }

@@ -10,12 +10,16 @@
 /* Plausibility: largest believable LiDAR/camera disagreement. */
 #define RANGE_MISMATCH_M 5.0f
 
+/* Assumed when the closing speed is unknown, unless the car is faster. */
+#define CLOSING_FALLBACK_MPS 10.0f
+
 typedef struct
 {
     float distance_m;
     float ttc_s;          /* INFINITY when nothing is approaching */
     bool brake_required;
     bool sensors_agree;
+    bool range_lost;      /* neither LiDAR nor camera can be used */
 
 } ObstacleAssessment;
 
@@ -31,5 +35,25 @@ float time_to_collision(float distance_m, float closing_mps);
  */
 ObstacleAssessment obstacle_assess(float lidar_m, float camera_m,
                                    float closing_mps);
+
+typedef struct
+{
+    float lidar_m;
+    float camera_m;
+    float closing_mps;
+    float own_speed_kmh;
+    bool lidar_ok;
+    bool camera_ok;
+    bool closing_ok;
+
+} RangeInputs;
+
+/*
+ * The same decision when sensors may have failed:
+ *   one distance missing      -> use the other one
+ *   both distances missing    -> range_lost: an obstacle cannot be ruled out
+ *   closing speed missing     -> assume the obstacle stands still
+ */
+ObstacleAssessment obstacle_assess_inputs(const RangeInputs *in);
 
 #endif

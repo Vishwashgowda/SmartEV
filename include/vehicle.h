@@ -35,6 +35,7 @@ typedef enum
 #define WARN_SECURITY       (1u << 7)
 #define WARN_SENSOR         (1u << 8)
 #define WARN_BATTERY_EMPTY  (1u << 9)
+#define WARN_SENSOR_LOST    (1u << 10)
 
 typedef struct
 {
@@ -42,7 +43,7 @@ typedef struct
     MediaState_t media;
     uint16_t warnings;
 
-    float actual_speed;  /* km/h, last accepted wheel speed reading */
+    float actual_speed;  /* km/h, measured; predicted if no valid reading */
     float target_speed;  /* km/h, chosen by the safety supervisor */
     float pwm_duty;      /* %, 0..100 */
     float brake_rate;    /* km/h per second, 0 = brakes released */

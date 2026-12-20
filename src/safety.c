@@ -1,48 +1,63 @@
 #include "safety.h"
 #include "v2v.h"
 
-static float lower_of(float a, float b)
+typedef struct
 {
-    return a < b ? a : b;
-}
+    const char *name;
+    SafetyPriority priority;
+    VehicleState_t state;
+    float speed_limit; /* km/h */
+
+} SafetyRule;
+
+/* One row per reason, in the same order as the enum. */
+static const SafetyRule rules[REASON_COUNT] =
+{
+    [REASON_BATTERY_FAULT] =
+        {"BATTERY FAULT", PRIORITY_BATTERY_FAULT, STOPPED, 0.0f},
+    [REASON_SPEED_LOST] =
+        {"SPEED SENSOR LOST", PRIORITY_BATTERY_FAULT, STOPPED, 0.0f},
+    [REASON_BATTERY_TEMP_LOST] =
+        {"BATTERY TEMPERATURE UNKNOWN", PRIORITY_BATTERY_FAULT, STOPPED, 0.0f},
+    [REASON_BATTERY_EMPTY] =
+        {"BATTERY EMPTY", PRIORITY_BATTERY_FAULT, STOPPED, 0.0f},
+    [REASON_OBSTACLE] =
+        {"OBSTACLE", PRIORITY_OBSTACLE, BRAKE, 0.0f},
+    [REASON_RANGE_LOST] =
+        {"DISTANCE SENSORS LOST", PRIORITY_OBSTACLE, BRAKE, 0.0f},
+    [REASON_V2V] =
+        {"V2V WARNING", PRIORITY_V2V, SLOW, V2V_SPEED_KMH},
+    [REASON_LOW_BATTERY] =
+        {"LOW BATTERY", PRIORITY_LOW_BATTERY, SLOW, LOW_BATTERY_SPEED_KMH},
+    [REASON_SENSOR_DEGRADED] =
+        {"DISTANCE SENSOR DEGRADED", PRIORITY_LOW_BATTERY, SLOW,
+         DEGRADED_SPEED_KMH},
+    [REASON_DRIVER] =
+        {"DRIVER REQUEST", PRIORITY_DRIVER, CRUISE, 0.0f}
+};
 
 SafetyDecision safety_arbitrate(const SafetyRequests *r)
 {
     /* Checked from highest to lowest priority. The first match wins. */
-    if (r->battery_fault)
-        return (SafetyDecision){PRIORITY_BATTERY_FAULT, STOPPED, 0.0f};
+    for (int i = 0; i < REASON_DRIVER; i++)
+    {
+        if (!r->active[i])
+            continue;
 
-    if (r->obstacle)
-        return (SafetyDecision){PRIORITY_OBSTACLE, BRAKE, 0.0f};
+        /* A limit never makes the car faster than the driver asked for. */
+        float target = rules[i].speed_limit < r->driver_speed
+                           ? rules[i].speed_limit : r->driver_speed;
 
-    /* A speed limit never makes the car faster than the driver asked for. */
-    if (r->v2v_warning)
-        return (SafetyDecision){PRIORITY_V2V, SLOW,
-                                lower_of(V2V_SPEED_KMH, r->driver_speed)};
+        return (SafetyDecision){(SafetyReason)i, rules[i].priority,
+                                rules[i].state, target};
+    }
 
-    if (r->battery_empty)
-        return (SafetyDecision){PRIORITY_LOW_BATTERY, STOPPED, 0.0f};
-
-    if (r->low_battery)
-        return (SafetyDecision){PRIORITY_LOW_BATTERY, SLOW,
-                                lower_of(LOW_BATTERY_SPEED_KMH,
-                                         r->driver_speed)};
-
-    return (SafetyDecision){PRIORITY_DRIVER,
+    return (SafetyDecision){REASON_DRIVER, PRIORITY_DRIVER,
                             r->driver_speed > 0.0f ? CRUISE : STOPPED,
                             r->driver_speed};
 }
 
-const char *safety_priority_name(SafetyPriority priority)
+const char *safety_reason_name(SafetyReason reason)
 {
-    switch (priority)
-    {
-        case PRIORITY_BATTERY_FAULT: return "BATTERY FAULT";
-        case PRIORITY_OBSTACLE:      return "OBSTACLE";
-        case PRIORITY_V2V:           return "V2V WARNING";
-        case PRIORITY_LOW_BATTERY:   return "LOW BATTERY";
-        case PRIORITY_DRIVER:        return "DRIVER REQUEST";
-    }
-
-    return "?";
+    return rules[reason].name;
 }

@@ -8,14 +8,14 @@ study the modules with the source file open. Each ends with viva questions.
 - `main()` reads the scenario, opens the UDP socket, makes two pipes and forks.
 - The **child** is the world: it moves the car and sends sensor frames.
 - The **parent** is the controller: it decides motor and brake.
-- Each second: child sends frames → parent runs 13 tasks → parent sends the
+- Each second: child sends frames → parent runs 15 tasks → parent sends the
   command → child calculates the new speed.
 
 Path of one value, the speed:
 
 ```
-vehicle_model_step() -> can_make_frame(0x100) -> pipe -> task_receive()
- -> security_process_batch() -> handle_speed() -> accept_speed()
+vehicle_model_step() -> can_make_protected(0x100) -> pipe -> task_receive()
+ -> security_process_batch() -> handle_speed() -> update_speed()
  -> task_safety() picks a target -> pid_update() -> task_actuate() -> pipe
 ```
 
@@ -26,14 +26,14 @@ vehicle_model_step() -> can_make_frame(0x100) -> pipe -> task_receive()
 | 0 | Driver asks for 40 km/h, music on, A* plans 14 moves, CRUISE | `task_safety`, `nav_init` |
 | 10 | Driver asks for 90 km/h, PWM goes to 100 % | `pid_update` |
 | 15 | ID 0x666 and a wrong length are rejected | `can_check_frame` |
-| 15 | Speed is 82 km/h, OVERSPEED warning | `task_can` |
-| 16 | 8 speed frames: flood, all dropped, old speed kept | `security_process_batch` |
+| 15 | Speed is 82 km/h, OVERSPEED warning | `task_health` |
+| 16 | 8 speed frames: flood, all dropped, predicted speed used | `security_process_batch`, `update_speed` |
 | 17 | Forged 120 km/h request fails the checksum | `can_check_frame` |
 | 20 | Fused 18.2 m, TTC 1.82 s: BRAKE, music muted | `obstacle_assess` |
 | 21–23 | 90 → 0 km/h, +1.80 % charge | `battery_update` |
-| 25 | (4,7) closed, new route of 18 moves from (0,4), still braking | `nav_close_road` |
+| 25 | (4,7) closed, new route of 18 moves from (0,4), still braking | `nav_block_cell`, `nav_replan` |
 | 30 | Obstacle gone, CRUISE | `safety_arbitrate` |
-| 34 | UDP packet `SPEEDUP` dropped | `v2v_poll` |
+| 34 | UDP packet `SPEEDUP` dropped | `v2v_check_packet` |
 | 35–39 | UDP `BRAKE`: SLOW, 20 km/h | `task_v2v` |
 | 45 | Coolant 95 °C, fan on | `thermal_fan_update` |
 | 48 | Coolant 85 °C, fan **stays** on (hysteresis) | `thermal_fan_update` |
@@ -60,7 +60,8 @@ must not silently corrupt the other.
 signals.
 
 **Key code.** `fork()` returns 0 in the child and the child's PID in the parent.
-`ipc_read_frame()` loops until all 12 bytes have arrived.
+`ipc_read_frame()` loops until all 12 bytes have arrived. `poll()` limits the
+waiting time.
 
 **Connections.** The pipes carry `CanFrame` structures in both directions.
 
@@ -78,8 +79,12 @@ signals.
   buffered text would be printed twice.
 - *Why ignore SIGPIPE?* Writing to a closed pipe would kill the process. Ignoring
   it makes `write()` return an error that we handle.
-- *Can it deadlock?* No. The parent always reads up to the tick marker before it
-  writes, and the child always sends the marker before it reads.
+- *Can it deadlock?* In normal operation they never wait for each other: the
+  parent reads up to the tick marker before it writes, and the child sends the
+  marker before it reads. But this alone does not help if one process hangs.
+- *What if the child hangs?* `poll()` ends the waiting after 500 ms. After three
+  attempts the parent enters the fail-safe state (motor off, full brake), ends,
+  and terminates the child. Try `./smartev -c tests/scenarios/ipc_hang.conf`.
 - *Do they share memory?* No. After `fork()` each has its own copy.
 
 ## 4. Fixed-width integers
@@ -109,15 +114,17 @@ Distances are split into two bytes: `raw >> 8` and `raw & 0xFF`.
 **C concepts.** Structures, arrays, XOR, `const` pointers, enums.
 
 **Key functions.** `can_make_frame` builds, `can_calculate_checksum` computes,
-`can_check_frame` validates, `can_dispatch_frame` validates and then calls the
-handler.
+`can_make_protected` adds tick, sequence and tag, `can_check_frame` validates,
+`can_dispatch_frame` validates and then calls the handler.
 
-**Flow.** Length ≤ 8 → checksum → known ID → expected length → handler.
+**Flow.** Length ≤ 8 → checksum → known ID → expected length → tag → tick →
+duplicate → handler → value in range.
 
 **Output.** `Frame REJECTED: INVALID CHECKSUM (ID 0x110, length 1, checksum 0x97)`
 
 **Viva**
-- *Calculate it for speed 60.* `01 ^ 00 ^ 01 ^ 3C = 3C`.
+- *Calculate it for ID 0x100 with one data byte, 60.* `01 ^ 00 ^ 01 ^ 3C = 3C`.
+  Our real speed frames have 7 data bytes; all of them are included.
 - *Why check the length first?* A false length would make the checksum loop read
   past `data[8]`.
 - *Weakness of XOR?* Two equal bit errors cancel out, and swapped bytes are not
@@ -129,7 +136,7 @@ handler.
 
 **Problem.** Select the right code for an ID without a long `if` chain.
 
-**C concepts.** `typedef void (*CanHandler)(const CanFrame *, SensorData_t *);`
+**C concepts.** `typedef bool (*CanHandler)(const CanFrame *, SensorData_t *);`
 
 **In our code.** `handlers[]` in `can.c` (one function per message) and `tasks[]`
 in `controller.c` (one function per task).
@@ -140,6 +147,8 @@ in `controller.c` (one function per task).
   also the list of permitted IDs.
 - *Why does the handler receive `SensorData_t *`?* So that it needs no global
   variable.
+- *Why does it return `bool`?* To say that the value is impossible, such as a
+  driver request of 200 km/h. It then changes nothing.
 
 ## 7. Bitwise operations (`vehicle.h`, `controller.c`)
 
@@ -184,10 +193,12 @@ and run it.
 
 **Why in a car.** Contradicting commands are dangerous. One place must decide.
 
-**Order.** Battery fault > obstacle > V2V > low battery > driver.
+**Order.** Battery fault > obstacle > V2V > low battery > driver. Lost sensors and
+an empty battery are added to the level of the danger they may hide.
 
-**Flow.** `task_safety` collects `SafetyRequests` → `safety_arbitrate` returns
-priority, state and target → changes are logged with their reason.
+**Flow.** `task_safety` marks the active reasons in `SafetyRequests` →
+`safety_arbitrate` goes through the table from top to bottom and takes the first
+active one → changes are logged with their reason.
 
 **Output.** `Priority: 2 (OBSTACLE)`, `Overridden: LOW BATTERY`
 
@@ -198,6 +209,9 @@ priority, state and target → changes are logged with their reason.
 - *Difference between BRAKE and STOPPED?* Both ask for 0 km/h. BRAKE is temporary
   and ends when the obstacle clears. STOPPED after a battery fault lasts until the
   code is cleared.
+- *Why is an empty battery in level 1?* A car without power cannot accelerate out
+  of danger. Before our correction, a V2V warning could hide the empty battery and
+  the car rolled on without brakes.
 - *Why STOPPED at t = 55 with 90 km/h?* It is the commanded state. Physics needs
   three seconds to follow.
 
@@ -255,6 +269,8 @@ priority, state and target → changes are logged with their reason.
 - *Closing speed zero?* TTC is infinite, and we avoid dividing by zero.
 - *What if one sensor is blind?* Our plausibility check uses the nearer value when
   they differ by more than 5 m.
+- *What if one sensor sends nothing?* After 1 s the other one is used alone and the
+  speed is limited to 50 km/h. If both are lost, the car brakes.
 
 ## 13. A* (`navigation.c`)
 
@@ -286,10 +302,11 @@ its neighbours → repeat. An empty open set means there is no route.
 
 **C concepts.** `socket`, `bind`, `sendto`, `recv`, `fcntl`, `htons`, `memcmp`.
 
-**Flow.** Bind before fork → child sends → `v2v_poll` reads all waiting packets →
-exact match sets `v2v_until = tick + 5`.
+**Flow.** Bind before fork → child sends → `v2v_receive` reads all packets →
+`v2v_check_packet` checks tag, sender, age, sequence and text → a valid `BRAKE`
+sets `v2v_until = tick + 5`.
 
-**Output.** `Packet dropped: 7 bytes, not a BRAKE warning`
+**Output.** `Packet dropped: 16 bytes, not a BRAKE warning`
 
 **Viva**
 - *Why UDP and not TCP?* A warning must be quick and needs no connection. The cost
@@ -298,6 +315,8 @@ exact match sets `v2v_until = tick + 5`.
 - *What does `htons` do?* It converts a number to network byte order.
 - *Why non-blocking?* The controller must continue when there is no packet.
 - *Why not `strcmp`?* A packet has no terminating zero byte.
+- *Can any program make our car brake?* No longer. The packet needs a tag that can
+  only be calculated with the key. A recorded packet is too old.
 
 ## 15. Thermal control (`thermal.c`)
 
@@ -317,6 +336,9 @@ exact match sets `v2v_until = tick + 5`.
 
 **C concepts.** Self-referencing structure, `malloc`, `free`, pointers.
 
+**Important.** The stop depends on the flag `battery_fault`, not on the list.
+`malloc` can fail, and the car must stop anyway.
+
 **Flow.** `dtc_add` inserts at the front; `dtc_contains` walks the list;
 `dtc_clear_all` saves `next`, frees the node, and continues.
 
@@ -335,24 +357,91 @@ exact match sets `v2v_until = tick + 5`.
 
 **Problem.** CAN has no sender identification, so any connected device can send.
 
-**Layers.** Flood count → length → checksum → ID → expected length → plausibility.
+**Layers.** Flood count → length → checksum → ID → expected length → tag → tick →
+duplicate → value range → plausibility.
 
 **Output.** `FLOOD detected: 8 frames of ID 0x100 in one tick (limit 5), all rejected`
 
 **Viva**
 - *Why collect the whole tick first?* Otherwise the first five flood frames would
   reach the handler before the flood is noticed.
-- *Why drop the genuine frame too?* It cannot be told apart from the forged ones.
-  Keeping the previous speed for one second is safer.
-- *Does a checksum stop attackers?* No, anyone can calculate it. That is why we
-  added plausibility checks. Real cars use message authentication codes.
+- *Why drop the genuine frame too?* The flood itself is the problem: handling
+  every frame costs time. One missing second is harmless, because the speed is
+  predicted. If the flood continues, the sensor counts as lost and the car stops.
+- *Does a checksum stop attackers?* No, anyone can calculate it. The tag does,
+  because it needs a secret key.
 - *How do you prove that rejected frames change nothing?* `can_test.c` compares the
   whole `SensorData_t` before and after.
 
-## 18. Try it yourself
+## 18. Message authentication (`auth.c`)
+
+**Problem.** Show that a message comes from someone who knows a secret.
+
+**Idea.** Sender and receiver share a key. The sender calculates a short number,
+the **tag**, from the message and the key. The receiver calculates it again and
+compares. Changing one bit of the message gives a completely different tag.
+
+**Key functions.** `auth_siphash` is the published SipHash-2-4 algorithm.
+`auth_tag` keeps 32 of its 64 bits, because a frame has only eight data bytes.
+
+**Output.** `Frame REJECTED: NOT AUTHENTIC (ID 0x100, length 7, checksum 0x..)`
+
+**Viva**
+- *Is this encryption?* No. Everyone can read the message, but not forge it.
+- *The tag is right, but the message was recorded. What then?* The tick inside is
+  too old, or the sequence number was already used.
+- *Is it secure enough for a real car?* No. The key is in the source code and both
+  processes use the same one. We show the principle only.
+- *Why not invent our own algorithm?* Own algorithms usually have weaknesses. Ours
+  is published, and a test compares it with the published example value.
+
+## 19. Sensor health (`health.c`)
+
+**Problem.** A sensor that sends nothing looks exactly like a value that does not
+change. In the first version of this project the car drove on with old values.
+
+**States.** NORMAL → DEGRADED (missing, last value still used) → FAULT (missing too
+long, value not used). Three valid readings in a row lead back to NORMAL.
+
+**Output.** `Sensor 'speed': DEGRADED -> FAULT, last valid reading 3 s ago`
+
+**Speed prediction.** The controller knows which motor and brake command it sent,
+so it can calculate the speed to expect. A reading that is more than 10 km/h away
+is not believed.
+
+**Viva**
+- *Why three readings for recovery?* A loose contact would otherwise start and stop
+  the car continuously.
+- *Why different times?* Distances change quickly, temperatures slowly.
+- *Why does the fan switch on without a coolant reading?* Too much cooling is
+  harmless, too little is not.
+- *Can the speed check be defeated by waiting?* Not any more. The tolerance is
+  always 10 km/h. Before, it grew with every rejected reading.
+
+## 20. Testing with faults (`tests/fault_test.sh`)
+
+**Problem.** Normal tests show that the program works when everything works.
+
+**Idea.** The scenario file can break things on purpose: `drop speed 6` silences a
+sensor, `sim_delay 2000` makes the child hang. The test then looks at
+`telemetry.csv` to see what the car did in each second.
+
+**Failing memory.** `-Wl,--wrap=malloc` tells the linker to use our own `malloc`,
+which always fails. So we can test what happens without memory.
+
+**Viva**
+- *How do you know a test is useful?* We put each old problem back into a copy and
+  checked that a test fails.
+- *Do 271 passed checks prove that there are no errors?* No. The first version
+  passed 136 checks and still had 16 problems.
+
+## 21. Try it yourself
 
 1. Change `pid_ki` to 0 in `config/scenario.conf`. The speed stays below 90.
 2. Change the second `v2v` event to `STOP`. The car no longer slows down at 35 s.
 3. Change `lidar` to 22 and `camera` to 22. TTC is 2.2 s and the car does not
    brake.
 4. Run `./run.sh 21` and explain each `[SAFETY]` line aloud.
+5. Run `./run.sh -c tests/scenarios/speed_lost.conf` and find the second in which
+   the car stops. Then change `drop speed 6` to `drop speed 2`. It no longer stops.
+6. Open `telemetry.csv` in a spreadsheet and draw speed and charge over time.

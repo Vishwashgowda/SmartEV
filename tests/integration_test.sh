@@ -3,49 +3,7 @@
 # Run the complete program with several scenarios and check its output.
 # Usage: tests/integration_test.sh ./smartev
 
-cd "$(dirname "$0")/.." || exit 1
-PROGRAM=${1:-./smartev}
-WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
-
-RUN=0
-FAILED=0
-
-result() {      # result EXIT_CODE NAME
-    RUN=$((RUN + 1))
-    if [ "$1" -eq 0 ]; then
-        echo "  PASS  $2"
-    else
-        FAILED=$((FAILED + 1))
-        echo "  FAIL  $2"
-    fi
-}
-
-simulate() {    # simulate NAME ARGUMENTS...
-    LOG="$WORK/$1.log"
-    GPS="$WORK/$1.csv"
-    shift
-    timeout 30 "$PROGRAM" -g "$GPS" "$@" > "$LOG" 2>&1
-    result $? "program ended normally"
-}
-
-has()    { grep -qF -- "$1" "$LOG"; result $? "$2"; }
-has_not() { ! grep -qF -- "$1" "$LOG"; result $? "$2"; }
-
-# dash SECOND FIELD: print one line of the dashboard shown at that second
-dash() {
-    awk -v t="$1" -v field="$2" '
-        /^\+-+ SmartEV/ { shown = ($5 == t) }
-        shown && $2 == field' "$LOG"
-}
-dash_has() {    # dash_has SECOND FIELD TEXT NAME
-    dash "$1" "$2" | grep -qF -- "$3"; result $? "$4"
-}
-speed_between() {   # speed_between SECOND LOW HIGH NAME
-    dash "$1" Speed | awk -v lo="$2" -v hi="$3" '
-        { ok = ($4 >= lo && $4 <= hi) } END { exit !ok }'
-    result $? "$4"
-}
+. "$(dirname "$0")/lib.sh"
 
 echo
 echo "===== SmartEV INTEGRATION TESTS ====="
@@ -92,14 +50,20 @@ has "[t=015] [SECURITY] Frame REJECTED: WRONG LENGTH" "M7 wrong length"
 has "[t=016] [SECURITY] FLOOD detected: 8 frames of ID 0x100" "M7 flood"
 has "[t=017] [SECURITY] Frame REJECTED: INVALID CHECKSUM" "M7 checksum"
 has "CAN rejected     : 11 " "M7 exactly the 11 bad frames rejected"
+dash_has 25 Warnings "SECURITY" "M7 security warning still visible at t=25"
+dash "30" Warnings | grep -qv SECURITY; result $? "M7 security warning ended at t=30"
+[ "$(wc -l < "$TELEMETRY")" -eq 72 ]; result $? "telemetry has header and 71 rows"
+column_is 35 state "SLOW" "telemetry shows the state at t=35"
 
 echo; echo "Repeatability"
 cp "$LOG" "$WORK/first.log"; cp "$GPS" "$WORK/first.csv"
+cp "$TELEMETRY" "$WORK/first.telemetry.csv"
 simulate second
 # Only the process IDs may differ.
 diff <(sed 's/PID [0-9]*)//' "$WORK/first.log") \
      <(sed 's/PID [0-9]*)//' "$LOG") > /dev/null &&
-    cmp -s "$WORK/first.csv" "$GPS"
+    cmp -s "$WORK/first.csv" "$GPS" &&
+    cmp -s "$WORK/first.telemetry.csv" "$TELEMETRY"
 result $? "two runs give the same output"
 
 echo; echo "21 % SOC"
@@ -131,15 +95,13 @@ has "[t=020] [CONTROLLER] State: CRUISE -> BRAKE" "brakes although one sensor is
 
 echo; echo "Errors"
 for bad in abc 101 -5; do
-    ! "$PROGRAM" -g "$WORK/x.csv" -- "$bad" > /dev/null 2>&1
+    ! "$PROGRAM" -n -- "$bad" > /dev/null 2>&1
     result $? "initial SOC '$bad' refused"
 done
 ! "$PROGRAM" -c "$WORK/missing.conf" > /dev/null 2>&1; result $? "missing scenario file"
 echo "at 5 nonsense" > "$WORK/bad.conf"
 ! "$PROGRAM" -c "$WORK/bad.conf" > /dev/null 2>&1; result $? "invalid scenario file"
-! timeout 30 "$PROGRAM" -g /nonexistent/gps.csv > /dev/null 2>&1
+! timeout 30 "$PROGRAM" -g /nonexistent/gps.csv -t "$WORK/t.csv" > /dev/null 2>&1
 [ $? -eq 0 ]; result $? "unwritable GPS file reported"
 
-echo
-echo "$RUN checks, $FAILED failed"
-[ "$FAILED" -eq 0 ]
+finish

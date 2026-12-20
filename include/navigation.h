@@ -41,8 +41,14 @@ bool nav_init(Navigator *nav);
 uint8_t astar_find_path(const bool blocked[GRID_SIZE][GRID_SIZE],
                         Cell start, Cell goal, Cell path[GRID_CELLS]);
 
-/* Close a cell and replan from the current position. False: bad cell. */
-bool nav_close_road(Navigator *nav, uint8_t row, uint8_t col);
+/* Mark a cell as closed. False if it is not on the map. */
+bool nav_block_cell(Navigator *nav, uint8_t row, uint8_t col);
+
+/*
+ * Plan again from the current position, after all closures of this tick have
+ * been marked. Returns false if no route is left.
+ */
+bool nav_replan(Navigator *nav);
 
 /* Call once per second. Returns true when the vehicle enters a new cell. */
 bool nav_update(Navigator *nav, bool moving);

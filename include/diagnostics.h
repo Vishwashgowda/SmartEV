@@ -12,6 +12,7 @@
 #define OBD_MODE_LIVE_DATA   0x01
 #define OBD_MODE_READ_DTC    0x03
 #define OBD_MODE_CLEAR_DTC   0x04
+#define OBD_POSITIVE         0x40 /* response mode = request mode + 0x40 */
 #define OBD_PID_COOLANT      0x05
 #define OBD_PID_SPEED        0x0D
 #define OBD_PID_BATTERY      0x5B
@@ -51,6 +52,7 @@ typedef struct
     float coolant_temp;
     float battery_soc;
     float battery_temp;
+    bool battery_temp_ok; /* false: the temperature is unknown */
 
 } ObdReadings;
 

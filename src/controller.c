@@ -1,10 +1,10 @@
 #include <stdio.h>
-#include <string.h>
 
 #include "battery.h"
 #include "can.h"
 #include "controller.h"
 #include "diagnostics.h"
+#include "health.h"
 #include "ipc.h"
 #include "log.h"
 #include "navigation.h"
@@ -16,8 +16,12 @@
 #include "thermal.h"
 #include "v2v.h"
 #include "vehicle.h"
+#include "vehicle_model.h"
 
 #define MAX_FRAMES_PER_TICK  256
+#define MAX_LOST_FRAMES      4096  /* then the connection is given up */
+#define IPC_ATTEMPTS         3
+#define V2V_WAIT_MS          200
 #define OVERSPEED_KMH        80.0f
 #define EMERGENCY_BRAKE_RATE 30.0f /* km/h per second, about 8.3 m/s2 */
 #define SERVICE_BRAKE_RATE   15.0f
@@ -33,13 +37,16 @@ typedef struct
 {
     int frames_fd;
     int commands_fd;
-    int v2v_socket;
+    int ipc_timeout_ms;
     FILE *gps_file;
+    FILE *telemetry_file;
 
     CanFrame frames[MAX_FRAMES_PER_TICK];
     size_t frame_count;
+    CanSession can_session;
 
     SensorData_t sensors;
+    HealthMonitor health;
     VehicleContext_t vehicle;
     Battery battery;
     bool battery_ready;
@@ -49,10 +56,14 @@ typedef struct
     SecurityStats security;
 
     ObstacleAssessment obstacle;
-    uint32_t v2v_until;        /* the V2V limit applies while tick < this */
-    uint32_t last_speed_tick;  /* when a speed reading was last accepted */
-    float braked_kmh;          /* speed lost under braking in the last tick */
-    SafetyPriority priority;   /* who is in control now */
+    V2vReceiver v2v;
+    unsigned v2v_expected;      /* UDP packets sent to us in this tick */
+    uint32_t v2v_until;         /* the V2V limit applies while tick < this */
+    uint32_t security_until;    /* the same for the security warning */
+    uint32_t speed_rejections;  /* implausible speed readings in a row */
+    float braked_kmh;           /* speed lost under braking in the last tick */
+    bool battery_fault;         /* overheated and not cleared yet */
+    SafetyReason reason;        /* who is in control now */
 
 } Controller;
 
@@ -79,7 +90,8 @@ static void print_warnings(uint16_t warnings)
         {WARN_OBSTACLE, "OBSTACLE"},         {WARN_V2V, "V2V"},
         {WARN_COOLANT_HOT, "COOLANT_HOT"},   {WARN_BATTERY_HOT, "BATTERY_HOT"},
         {WARN_FAULT_CODE, "FAULT_CODE"},     {WARN_SECURITY, "SECURITY"},
-        {WARN_SENSOR, "SENSOR_MISMATCH"},    {WARN_BATTERY_EMPTY, "BATTERY_EMPTY"}
+        {WARN_SENSOR, "SENSOR_MISMATCH"},    {WARN_BATTERY_EMPTY, "BATTERY_EMPTY"},
+        {WARN_SENSOR_LOST, "SENSOR_LOST"}
     };
 
     if (warnings == 0)
@@ -108,7 +120,96 @@ static const char *media_name(MediaState_t media)
     return names[media];
 }
 
+/* ---------- Health ---------- */
+
+/* Update one sensor and explain every change of its state. */
+static void update_health(Controller *c, SensorId id, bool valid,
+                          uint32_t tick)
+{
+    const SensorHealth *sensor = &c->health.sensor[id];
+    HealthState before = sensor->state;
+    HealthState after = health_update(&c->health, id, valid, tick);
+
+    if (after == before || tick == 0)
+        return;
+
+    if (after == HEALTH_NORMAL)
+        log_msg("HEALTH", "Sensor '%s': %s -> NORMAL", sensor_name(id),
+                health_name(before));
+    else
+        log_msg("HEALTH", "Sensor '%s': %s -> %s, last valid reading %u s ago",
+                sensor_name(id), health_name(before), health_name(after),
+                (unsigned)(tick - sensor->last_valid_tick));
+}
+
+static HealthState battery_health(const Controller *c)
+{
+    if (c->battery_fault || c->battery.depleted)
+        return HEALTH_FAULT;
+
+    return c->battery.low ? HEALTH_DEGRADED : HEALTH_NORMAL;
+}
+
+static HealthState network_health(const Controller *c)
+{
+    return (c->vehicle.warnings & WARN_SECURITY) ? HEALTH_DEGRADED
+                                                 : HEALTH_NORMAL;
+}
+
+static HealthState vehicle_health(const Controller *c)
+{
+    return health_worst(health_all_sensors(&c->health),
+                        health_worst(battery_health(c), network_health(c)));
+}
+
 /* ---------- Scheduled tasks ---------- */
+
+static bool task_actuate(void *context, uint32_t tick);
+
+/*
+ * The sensor process does not answer. Without it the controller is blind, so
+ * the last command is "motor off, full brake". Then the drive is ended.
+ */
+static void enter_failsafe(Controller *c, uint32_t tick, bool reachable)
+{
+    c->vehicle.state = STOPPED;
+    c->vehicle.target_speed = 0.0f;
+    c->vehicle.pwm_duty = 0.0f;
+    c->vehicle.brake_rate = EMERGENCY_BRAKE_RATE;
+
+    log_msg("SAFETY", "FAIL-SAFE: no sensor data, motor off, full brake, "
+            "state STOPPED");
+
+    if (reachable) /* a closed pipe has no reader for the command */
+        task_actuate(c, tick);
+}
+
+/* Read one frame. Late answers are accepted, endless waiting is not. */
+static bool read_frame(Controller *c, CanFrame *frame, uint32_t tick)
+{
+    for (int attempt = 1; attempt <= IPC_ATTEMPTS; attempt++)
+    {
+        IpcStatus status = ipc_read_frame(c->frames_fd, frame,
+                                          c->ipc_timeout_ms);
+
+        if (status == IPC_OK)
+            return true;
+
+        if (status != IPC_TIMEOUT)
+        {
+            log_msg("CONTROLLER", "Connection to sensor process lost");
+            enter_failsafe(c, tick, false);
+            return false;
+        }
+
+        log_msg("CONTROLLER", "No data for %d ms (attempt %d of %d)",
+                c->ipc_timeout_ms, attempt, IPC_ATTEMPTS);
+        fflush(stdout);
+    }
+
+    enter_failsafe(c, tick, true);
+    return false;
+}
 
 /* Sensor processing: collect all frames of this tick from the pipe. */
 static bool task_receive(void *context, uint32_t tick)
@@ -122,75 +223,112 @@ static bool task_receive(void *context, uint32_t tick)
     {
         CanFrame frame;
 
-        if (ipc_read_frame(c->frames_fd, &frame) != IPC_OK)
-        {
-            log_msg("CONTROLLER", "Connection to sensor process lost");
+        if (!read_frame(c, &frame, tick))
             return false;
-        }
 
-        if (frame.id == CAN_ID_TICK && frame.length == 1 &&
-            can_validate_frame(&frame))
+        /* A forged or old marker is kept and later rejected like any frame. */
+        if (frame.id == CAN_ID_TICK &&
+            can_check_protected(&frame, 2, tick) == CAN_OK)
         {
+            c->v2v_expected = frame.data[1];
+
             if (lost > 0)
                 log_msg("SECURITY", "Receive buffer full: %u frames dropped",
                         (unsigned)lost);
-
-            if (frame.data[0] != tick)
-            {
-                log_msg("CONTROLLER", "Out of step with sensor process");
-                return false;
-            }
 
             return true;
         }
 
         if (c->frame_count < MAX_FRAMES_PER_TICK)
+        {
             c->frames[c->frame_count++] = frame;
-        else
-            lost++;
+        }
+        else if (++lost > MAX_LOST_FRAMES)
+        {
+            log_msg("SECURITY", "Endless stream of frames: giving up");
+            enter_failsafe(c, tick, true);
+            return false;
+        }
     }
 }
 
-static void accept_speed(Controller *c, uint32_t tick)
-{
-    if (!c->sensors.speed_received)
-        return; /* keep the last good value */
-
-    if (!security_speed_plausible(c->vehicle.actual_speed, c->sensors.speed,
-                                  tick - c->last_speed_tick))
-    {
-        log_msg("SECURITY", "Speed reading REJECTED: IMPLAUSIBLE, %.0f -> "
-                "%.0f km/h (limit %.0f km/h per second)",
-                c->vehicle.actual_speed, c->sensors.speed, MAX_SPEED_STEP_KMH);
-        c->security.implausible++;
-        set_warning(c, WARN_SECURITY, true);
-        return;
-    }
-
-    /* Only speed lost while the brakes were on recovers energy. */
-    if (c->vehicle.brake_rate > 0.0f &&
-        c->sensors.speed < c->vehicle.actual_speed)
-        c->braked_kmh = c->vehicle.actual_speed - c->sensors.speed;
-
-    c->vehicle.actual_speed = c->sensors.speed;
-    c->last_speed_tick = tick;
-}
-
-/* CAN processing: reject bad frames, decode good ones, accept the speed. */
+/* CAN processing: reject bad frames, decode good ones. */
 static bool task_can(void *context, uint32_t tick)
 {
     Controller *c = context;
 
-    c->sensors.speed_received = false;
+    for (int i = 0; i < SENSOR_COUNT; i++)
+        c->sensors.received[i] = false;
+
+    c->sensors.closure_count = 0;
     c->sensors.obd_count = 0;
+    can_session_start(&c->can_session, tick);
+
+    if (security_process_batch(&c->security, c->frames, c->frame_count,
+                               &c->can_session, &c->sensors) > 0)
+        c->security_until = tick + SECURITY_WARNING_SECONDS;
+
+    return true;
+}
+
+/*
+ * Decide which speed to believe. The last motor and brake command tells what
+ * the speed should be now. A reading that does not fit is rejected, and the
+ * prediction is used until the sensor is declared lost. The comparison is
+ * always made with a current prediction, so waiting does not help an attacker.
+ */
+static bool update_speed(Controller *c, uint32_t tick)
+{
+    VehicleContext_t *v = &c->vehicle;
+    float predicted = vehicle_model_step(v->actual_speed, v->pwm_duty,
+                                         v->brake_rate, TICK_SECONDS);
+    float speed = predicted;
+    bool valid = c->sensors.received[SENSOR_SPEED];
+
+    if (valid && !security_speed_plausible(predicted, c->sensors.speed))
+    {
+        valid = false;
+        c->speed_rejections++;
+        c->security.implausible++;
+        c->security_until = tick + SECURITY_WARNING_SECONDS;
+        log_msg("SECURITY", "Speed reading REJECTED: IMPLAUSIBLE, %.0f km/h, "
+                "expected %.0f +/- %.0f (%u in a row)", c->sensors.speed,
+                predicted, SPEED_TOLERANCE_KMH, (unsigned)c->speed_rejections);
+    }
+
+    if (valid)
+    {
+        speed = c->sensors.speed;
+        c->speed_rejections = 0;
+    }
+
+    /* Only speed lost while the brakes were on recovers energy. */
     c->braked_kmh = 0.0f;
 
-    uint32_t rejected = security_process_batch(&c->security, c->frames,
-                                               c->frame_count, &c->sensors);
+    if (v->brake_rate > 0.0f && speed < v->actual_speed)
+        c->braked_kmh = v->actual_speed - speed;
 
-    set_warning(c, WARN_SECURITY, rejected > 0);
-    accept_speed(c, tick);
+    v->actual_speed = speed;
+    return valid;
+}
+
+/* Sensor health: which values are new, held for a moment, or lost? */
+static bool task_health(void *context, uint32_t tick)
+{
+    Controller *c = context;
+
+    for (int i = 0; i < SENSOR_COUNT; i++)
+    {
+        bool valid = i == SENSOR_SPEED ? update_speed(c, tick)
+                                       : c->sensors.received[i];
+
+        update_health(c, (SensorId)i, valid, tick);
+    }
+
+    set_warning(c, WARN_SECURITY, tick < c->security_until);
     set_warning(c, WARN_OVERSPEED, c->vehicle.actual_speed > OVERSPEED_KMH);
+    set_warning(c, WARN_SENSOR_LOST,
+                health_all_sensors(&c->health) == HEALTH_FAULT);
     return true;
 }
 
@@ -245,7 +383,7 @@ static bool task_v2v(void *context, uint32_t tick)
 {
     Controller *c = context;
 
-    if (v2v_poll(c->v2v_socket))
+    if (v2v_receive(&c->v2v, tick, c->v2v_expected, V2V_WAIT_MS))
         c->v2v_until = tick + V2V_DURATION_SECONDS;
 
     set_warning(c, WARN_V2V, tick < c->v2v_until);
@@ -256,19 +394,41 @@ static bool task_thermal(void *context, uint32_t tick)
 {
     Controller *c = context;
     float coolant = c->sensors.coolant_temp;
-    bool fan = thermal_fan_update(c->vehicle.fan_on, coolant);
-    bool hot = thermal_battery_overheated(c->sensors.battery_temp);
+    bool coolant_known = health_usable(&c->health, SENSOR_COOLANT_TEMP);
+
+    /* Unknown temperature: cooling too much is harmless, too little is not. */
+    bool fan = !coolant_known ||
+               thermal_fan_update(c->vehicle.fan_on, coolant);
+    bool hot = health_usable(&c->health, SENSOR_BATTERY_TEMP) &&
+               thermal_battery_overheated(c->sensors.battery_temp);
 
     if (fan != c->vehicle.fan_on)
-        log_msg("THERMAL", "Coolant %.0f C: fan %s", coolant,
-                fan ? "ON" : "OFF");
+    {
+        if (coolant_known)
+            log_msg("THERMAL", "Coolant %.0f C: fan %s", coolant,
+                    fan ? "ON" : "OFF");
+        else
+            log_msg("THERMAL", "Coolant temperature unknown: fan ON");
+    }
 
     c->vehicle.fan_on = fan;
 
-    if (hot && dtc_add(&c->faults, DTC_BATTERY_OVERHEAT, tick))
-        log_msg("DIAG", "Fault code P0A7E stored");
+    if (hot)
+    {
+        /*
+         * The stop depends on battery_fault alone. Storing the fault code is
+         * only documentation and may fail when no memory is left.
+         */
+        if (dtc_add(&c->faults, DTC_BATTERY_OVERHEAT, tick))
+            log_msg("DIAG", "Fault code P0A7E stored");
+        else if (!c->battery_fault)
+            log_msg("DIAG", "Fault code P0A7E could NOT be stored, stopping "
+                    "anyway");
 
-    set_warning(c, WARN_COOLANT_HOT, coolant >= FAN_ON_C);
+        c->battery_fault = true;
+    }
+
+    set_warning(c, WARN_COOLANT_HOT, coolant_known && coolant >= FAN_ON_C);
     set_warning(c, WARN_BATTERY_HOT, hot);
     return true;
 }
@@ -278,8 +438,18 @@ static bool task_obstacle(void *context, uint32_t tick)
     Controller *c = context;
     bool agreed = c->obstacle.sensors_agree;
 
-    c->obstacle = obstacle_assess(c->sensors.lidar_m, c->sensors.camera_m,
-                                  c->sensors.closing_mps);
+    RangeInputs in =
+    {
+        .lidar_m = c->sensors.lidar_m,
+        .camera_m = c->sensors.camera_m,
+        .closing_mps = c->sensors.closing_mps,
+        .own_speed_kmh = c->vehicle.actual_speed,
+        .lidar_ok = health_usable(&c->health, SENSOR_LIDAR),
+        .camera_ok = health_usable(&c->health, SENSOR_CAMERA),
+        .closing_ok = health_usable(&c->health, SENSOR_CLOSING)
+    };
+
+    c->obstacle = obstacle_assess_inputs(&in);
 
     if (!c->obstacle.sensors_agree && (agreed || tick == 0))
         log_msg("PLAUSIBILITY", "LiDAR %.1f m and camera %.1f m disagree: "
@@ -295,7 +465,8 @@ static bool task_diagnostics(void *context, uint32_t tick)
 {
     Controller *c = context;
     ObdReadings readings = {c->vehicle.actual_speed, c->sensors.coolant_temp,
-                            c->battery.soc, c->sensors.battery_temp};
+                            c->battery.soc, c->sensors.battery_temp,
+                            health_usable(&c->health, SENSOR_BATTERY_TEMP)};
 
     (void)tick;
 
@@ -303,6 +474,10 @@ static bool task_diagnostics(void *context, uint32_t tick)
     {
         CanFrame response = diagnostics_handle(c->sensors.obd[i], &readings,
                                                &c->faults);
+
+        /* A positive answer to "clear codes" also ends the stop. */
+        if (response.data[0] == OBD_MODE_CLEAR_DTC + OBD_POSITIVE)
+            c->battery_fault = false;
 
         printf("        response 0x%03X:", response.id);
 
@@ -312,7 +487,8 @@ static bool task_diagnostics(void *context, uint32_t tick)
         putchar('\n');
     }
 
-    set_warning(c, WARN_FAULT_CODE, dtc_count(&c->faults) > 0);
+    set_warning(c, WARN_FAULT_CODE,
+                c->battery_fault || dtc_count(&c->faults) > 0);
     return true;
 }
 
@@ -320,16 +496,30 @@ static bool task_diagnostics(void *context, uint32_t tick)
 static void log_decision(const Controller *c, const SafetyDecision *d,
                          const SafetyRequests *r)
 {
-    switch (d->priority)
+    switch (d->reason)
     {
-        case PRIORITY_BATTERY_FAULT:
+        case REASON_BATTERY_FAULT:
             log_msg("SAFETY", "Trigger: battery temperature %.0f C",
                     c->sensors.battery_temp);
             log_msg("SAFETY", "Threshold: %.0f C, fault code P0A7E",
                     BATTERY_MAX_TEMP_C);
             break;
 
-        case PRIORITY_OBSTACLE:
+        case REASON_SPEED_LOST:
+        case REASON_BATTERY_TEMP_LOST:
+        case REASON_RANGE_LOST:
+        case REASON_SENSOR_DEGRADED:
+            log_msg("SAFETY", "Trigger: no trustworthy data from a sensor");
+            log_msg("SAFETY", "Recovery: %d valid readings in a row",
+                    HEALTH_RECOVERY_READINGS);
+            break;
+
+        case REASON_BATTERY_EMPTY:
+            log_msg("SAFETY", "Trigger: battery fully discharged");
+            log_msg("SAFETY", "Recovery: none, the car must be recharged");
+            break;
+
+        case REASON_OBSTACLE:
             log_msg("SAFETY", "Trigger: obstacle, LiDAR %.1f m, camera %.1f m, "
                     "fused %.2f m, closing %.1f m/s", c->sensors.lidar_m,
                     c->sensors.camera_m, c->obstacle.distance_m,
@@ -338,38 +528,34 @@ static void log_decision(const Controller *c, const SafetyDecision *d,
                     c->obstacle.ttc_s, TTC_BRAKE_S);
             break;
 
-        case PRIORITY_V2V:
+        case REASON_V2V:
             log_msg("SAFETY", "Trigger: V2V BRAKE warning, limit %.0f km/h "
                     "for %d s", V2V_SPEED_KMH, V2V_DURATION_SECONDS);
             break;
 
-        case PRIORITY_LOW_BATTERY:
+        case REASON_LOW_BATTERY:
             log_msg("SAFETY", "Trigger: battery charge %.2f %%",
                     c->battery.soc);
-
-            if (r->battery_empty)
-                log_msg("SAFETY", "Battery was fully discharged: stopped "
-                        "until recharged");
-            else
-                log_msg("SAFETY", "Threshold: %.0f %% (released at %.0f %%)",
-                        BATTERY_LOW_PERCENT, BATTERY_LOW_RELEASE);
+            log_msg("SAFETY", "Threshold: %.0f %% (released at %.0f %%)",
+                    BATTERY_LOW_PERCENT, BATTERY_LOW_RELEASE);
             break;
 
-        case PRIORITY_DRIVER:
+        case REASON_DRIVER:
+        case REASON_COUNT:
             log_msg("SAFETY", "No safety restriction active");
             break;
     }
 
     log_msg("SAFETY", "Priority: %d (%s)", (int)d->priority,
-            safety_priority_name(d->priority));
+            safety_reason_name(d->reason));
 
     /* Active requests that lost the arbitration. */
-    if (r->obstacle && d->priority < PRIORITY_OBSTACLE)
-        log_msg("SAFETY", "Overridden: OBSTACLE");
-    if (r->v2v_warning && d->priority < PRIORITY_V2V)
-        log_msg("SAFETY", "Overridden: V2V WARNING");
-    if (r->low_battery && d->priority < PRIORITY_LOW_BATTERY)
-        log_msg("SAFETY", "Overridden: LOW BATTERY");
+    for (int i = (int)d->reason + 1; i < REASON_DRIVER; i++)
+    {
+        if (r->active[i])
+            log_msg("SAFETY", "Overridden: %s",
+                    safety_reason_name((SafetyReason)i));
+    }
 }
 
 /* Safety supervisor: collect all requests and apply the arbitration result. */
@@ -377,22 +563,34 @@ static bool task_safety(void *context, uint32_t tick)
 {
     Controller *c = context;
     VehicleContext_t *v = &c->vehicle;
+    const HealthMonitor *health = &c->health;
     bool trip_over = nav_arrived(&c->nav) || c->nav.route_length == 0;
+    bool range_degraded = !health_usable(health, SENSOR_LIDAR) ||
+                          !health_usable(health, SENSOR_CAMERA) ||
+                          !health_usable(health, SENSOR_CLOSING);
 
     SafetyRequests requests =
     {
-        /* The fault stays active until its code has been cleared. */
-        .battery_fault = dtc_contains(&c->faults, DTC_BATTERY_OVERHEAT),
-        .obstacle = c->obstacle.brake_required,
-        .v2v_warning = tick < c->v2v_until,
-        .low_battery = c->battery.low,
-        .battery_empty = c->battery.depleted,
+        .active =
+        {
+            /* Stays active until a successful "clear fault codes". */
+            [REASON_BATTERY_FAULT] = c->battery_fault,
+            [REASON_SPEED_LOST] = !health_usable(health, SENSOR_SPEED),
+            [REASON_BATTERY_TEMP_LOST] =
+                !health_usable(health, SENSOR_BATTERY_TEMP),
+            [REASON_BATTERY_EMPTY] = c->battery.depleted,
+            [REASON_OBSTACLE] = c->obstacle.brake_required,
+            [REASON_RANGE_LOST] = c->obstacle.range_lost,
+            [REASON_V2V] = tick < c->v2v_until,
+            [REASON_LOW_BATTERY] = c->battery.low,
+            [REASON_SENSOR_DEGRADED] = range_degraded
+        },
         .driver_speed = trip_over ? 0.0f : c->sensors.driver_speed
     };
 
     SafetyDecision decision = safety_arbitrate(&requests);
 
-    if (decision.priority != c->priority || decision.state != v->state)
+    if (decision.reason != c->reason || decision.state != v->state)
     {
         log_decision(c, &decision, &requests);
         log_msg("CONTROLLER", "State: %s -> %s, target %.0f km/h",
@@ -400,7 +598,7 @@ static bool task_safety(void *context, uint32_t tick)
                 decision.target_speed);
     }
 
-    c->priority = decision.priority;
+    c->reason = decision.reason;
     v->state = decision.state;
     v->target_speed = decision.target_speed;
 
@@ -428,6 +626,8 @@ static bool task_speed_control(void *context, uint32_t tick)
     (void)tick;
     v->brake_rate = 0.0f;
     v->pwm_duty = 0.0f;
+
+    /* Braking comes first and never depends on the state of the battery. */
 
     if (v->state == BRAKE || v->state == STOPPED)
         v->brake_rate = EMERGENCY_BRAKE_RATE;
@@ -460,24 +660,31 @@ static bool task_navigation(void *context, uint32_t tick)
     if (tick == 0)
         nav_log_route(&c->nav, "Initial route");
 
-    if (c->sensors.road_closed)
+    bool replan = false;
+
+    /* Mark all closures of this tick first, then plan once. */
+    for (uint8_t i = 0; i < c->sensors.closure_count; i++)
     {
-        uint8_t row = c->sensors.closed_row;
-        uint8_t col = c->sensors.closed_col;
+        RoadClosure closed = c->sensors.closures[i];
 
-        c->sensors.road_closed = false;
-
-        if (nav_close_road(&c->nav, row, col))
+        if (nav_block_cell(&c->nav, closed.row, closed.col))
         {
             log_msg("NAV", "Road closed at (%u,%u), replanning from (%u,%u)",
-                    row, col, c->nav.position.row, c->nav.position.col);
-            nav_log_route(&c->nav, "New route");
+                    closed.row, closed.col, c->nav.position.row,
+                    c->nav.position.col);
+            replan = true;
         }
         else
         {
             log_msg("NAV", "Road closure ignored: (%u,%u) is off the map",
-                    row, col);
+                    closed.row, closed.col);
         }
+    }
+
+    if (replan)
+    {
+        nav_replan(&c->nav);
+        nav_log_route(&c->nav, "New route");
     }
 
     if (nav_update(&c->nav, c->vehicle.actual_speed > 0.0f))
@@ -499,19 +706,27 @@ static bool task_dashboard(void *context, uint32_t tick)
 
     printf("+---------------- SmartEV  t = %3u s ----------------\n",
            (unsigned)tick);
-    printf("| Speed    : %5.1f km/h  (target %.0f)\n", v->actual_speed,
-           v->target_speed);
+    printf("| Speed    : %5.1f km/h  (target %.0f)%s\n", v->actual_speed,
+           v->target_speed,
+           c->sensors.received[SENSOR_SPEED] && c->speed_rejections == 0
+               ? "" : " predicted");
     printf("| PWM duty : %5.1f %%     (brake %s)\n", v->pwm_duty,
            v->brake_rate > 0.0f ? "ON" : "off");
-    printf("| Battery  : %5.1f %%     (%.0f C)\n", c->battery.soc,
-           c->sensors.battery_temp);
+    printf("| Battery  : %5.1f %%     (%.0f C%s)\n", c->battery.soc,
+           c->sensors.battery_temp,
+           health_usable(&c->health, SENSOR_BATTERY_TEMP) ? "" : " old");
     printf("| State    : %s  (%s)\n", state_name(v->state),
-           safety_priority_name(c->priority));
+           safety_reason_name(c->reason));
     printf("| Media    : %s\n", media_name(v->media));
-    printf("| Coolant  : %.0f C, fan %s\n", c->sensors.coolant_temp,
+    printf("| Coolant  : %.0f C%s, fan %s\n", c->sensors.coolant_temp,
+           health_usable(&c->health, SENSOR_COOLANT_TEMP) ? "" : " (old)",
            v->fan_on ? "ON" : "off");
     printf("| Position : row %u, column %u\n", c->nav.position.row,
            c->nav.position.col);
+    printf("| Health   : %s  (sensors %s, battery %s, network %s)\n",
+           health_name(vehicle_health(c)),
+           health_name(health_all_sensors(&c->health)),
+           health_name(battery_health(c)), health_name(network_health(c)));
     printf("| Warnings : ");
     print_warnings(v->warnings);
     printf("+----------------------------------------------------\n");
@@ -533,15 +748,57 @@ static bool task_gps(void *context, uint32_t tick)
     return true;
 }
 
+/* Print a value, or nothing if the sensor is lost: never a misleading zero. */
+static void write_optional(FILE *file, bool known, float value)
+{
+    if (known)
+        fprintf(file, "%.2f", value);
+
+    fputc(',', file);
+}
+
+/* One CSV row per second, for spreadsheets and plots. */
+static bool task_telemetry(void *context, uint32_t tick)
+{
+    Controller *c = context;
+    const VehicleContext_t *v = &c->vehicle;
+    FILE *file = c->telemetry_file;
+
+    fprintf(file, "%u,%s,%s,%.1f,%.0f,%.0f,%.0f,%.2f,", (unsigned)tick,
+            state_name(v->state), safety_reason_name(c->reason),
+            v->actual_speed, v->target_speed, v->pwm_duty, v->brake_rate,
+            c->battery.soc);
+    write_optional(file, health_usable(&c->health, SENSOR_BATTERY_TEMP),
+                   c->sensors.battery_temp);
+    write_optional(file, health_usable(&c->health, SENSOR_COOLANT_TEMP),
+                   c->sensors.coolant_temp);
+    fprintf(file, "%d,0x%03X,%u,%u,%s", v->fan_on, v->warnings,
+            c->nav.position.row, c->nav.position.col,
+            health_name(vehicle_health(c)));
+
+    for (int i = 0; i < SENSOR_COUNT; i++)
+        fprintf(file, ",%s", health_name(c->health.sensor[i].state));
+
+    fputc('\n', file);
+
+    if (ferror(file))
+    {
+        perror("Telemetry log");
+        return false;
+    }
+
+    return true;
+}
+
 /* Send the command. This also tells the simulator that the tick is done. */
 static bool task_actuate(void *context, uint32_t tick)
 {
     Controller *c = context;
     uint8_t data[] = {(uint8_t)c->vehicle.pwm_duty,
                       (uint8_t)c->vehicle.brake_rate};
-    CanFrame frame = can_make_frame(CAN_ID_ACTUATOR, data, sizeof(data));
+    CanFrame frame = can_make_protected(CAN_ID_ACTUATOR, data, sizeof(data),
+                                        tick, 0);
 
-    (void)tick;
     fflush(stdout); /* keeps the two processes' log lines in order */
     return ipc_write_frame(c->commands_fd, &frame);
 }
@@ -560,14 +817,45 @@ static void print_summary(const Controller *c)
     printf("Stored faults    : %u\n", dtc_count(&c->faults));
     printf("CAN accepted     : %u\n", (unsigned)s->accepted);
     printf("CAN rejected     : %u (unknown ID %u, length %u, checksum %u, "
-           "flood %u, implausible %u)\n",
-           (unsigned)security_total_rejected(s), (unsigned)s->unknown_id,
-           (unsigned)s->wrong_length, (unsigned)s->bad_checksum,
-           (unsigned)s->flooded, (unsigned)s->implausible);
+           "flood %u,\n", (unsigned)security_total_rejected(s),
+           (unsigned)s->unknown_id, (unsigned)s->wrong_length,
+           (unsigned)s->bad_checksum, (unsigned)s->flooded);
+    printf("                   not authentic %u, old %u, duplicate %u, "
+           "invalid value %u, implausible %u)\n", (unsigned)s->not_authentic,
+           (unsigned)s->stale, (unsigned)s->duplicate,
+           (unsigned)s->invalid_value, (unsigned)s->implausible);
+    printf("V2V dropped      : %u\n", (unsigned)c->v2v.dropped);
 }
 
-bool controller_run(int frames_fd, int commands_fd, int v2v_socket,
-                    const Scenario *scenario, const char *gps_path)
+/* Open an output file and write its header line. */
+static FILE *open_csv(const char *path, const char *header)
+{
+    FILE *file = fopen(path, "w");
+
+    if (file == NULL)
+        perror(path);
+    else
+        fprintf(file, "%s\n", header);
+
+    return file;
+}
+
+/* Buffered data may fail to be written only now, so check the result. */
+static bool close_csv(FILE *file, const char *path)
+{
+    if (file == NULL)
+        return false;
+
+    if (fclose(file) != 0)
+    {
+        perror(path);
+        return false;
+    }
+
+    return true;
+}
+
+bool controller_run(const ControllerSetup *setup)
 {
     /*
      * Cooperative scheduler table. Tasks run in this order within a tick:
@@ -577,6 +865,7 @@ bool controller_run(int frames_fd, int commands_fd, int v2v_socket,
     {
         {"sensor receive", 1,             task_receive,       0},
         {"CAN processing", 1,             task_can,           0},
+        {"sensor health",  1,             task_health,        0},
         {"battery",        1,             task_battery,       0},
         {"V2V",            1,             task_v2v,           0},
         {"thermal",        1,             task_thermal,       0},
@@ -587,29 +876,34 @@ bool controller_run(int frames_fd, int commands_fd, int v2v_socket,
         {"navigation",     1,             task_navigation,    0},
         {"dashboard",      REPORT_PERIOD, task_dashboard,     0},
         {"GPS log",        REPORT_PERIOD, task_gps,           0},
+        {"telemetry",      1,             task_telemetry,     0},
         {"actuate",        1,             task_actuate,       0}
     };
 
-    Controller c = {.frames_fd = frames_fd, .commands_fd = commands_fd,
-                    .v2v_socket = v2v_socket,
+    const Scenario *scenario = setup->scenario;
+
+    Controller c = {.frames_fd = setup->frames_fd,
+                    .commands_fd = setup->commands_fd,
+                    .ipc_timeout_ms = scenario->ipc_timeout_ms,
+                    .v2v = setup->v2v,
                     .vehicle = {.state = STOPPED},
                     .obstacle = {.sensors_agree = true},
-                    .priority = PRIORITY_DRIVER};
+                    .reason = REASON_DRIVER};
 
-    c.gps_file = fopen(gps_path, "w");
-
-    if (c.gps_file == NULL)
-    {
-        perror(gps_path);
-        return false;
-    }
-
-    fprintf(c.gps_file, "time,row,column,latitude,longitude\n");
-
+    health_init(&c.health);
     pid_init(&c.pid, scenario->pid_kp, scenario->pid_ki, scenario->pid_kd,
              0.0f, 100.0f);
 
-    bool ok = nav_init(&c.nav); /* plans the initial route */
+    c.gps_file = open_csv(setup->gps_path,
+                          "time,row,column,latitude,longitude");
+    c.telemetry_file = open_csv(setup->telemetry_path,
+        "time,state,reason,speed_kmh,target_kmh,pwm_percent,brake_kmh_per_s,"
+        "soc_percent,battery_temp_c,coolant_temp_c,fan,warnings,row,column,"
+        "health,speed,lidar,camera,closing,battery_temp,coolant");
+
+    /* nav_init() plans the initial route. */
+    bool ok = c.gps_file != NULL && c.telemetry_file != NULL &&
+              nav_init(&c.nav);
 
     for (uint32_t tick = 0; ok && tick <= scenario->duration; tick++)
     {
@@ -623,11 +917,8 @@ bool controller_run(int frames_fd, int commands_fd, int v2v_socket,
 
     dtc_clear_all(&c.faults);
 
-    if (fclose(c.gps_file) != 0)
-    {
-        perror(gps_path);
-        ok = false;
-    }
+    bool gps_ok = close_csv(c.gps_file, setup->gps_path);
+    bool telemetry_ok = close_csv(c.telemetry_file, setup->telemetry_path);
 
-    return ok;
+    return ok && gps_ok && telemetry_ok;
 }

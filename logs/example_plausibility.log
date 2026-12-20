@@ -3,7 +3,7 @@
        SmartEV Vehicle Controller
        The 70-Second Drive
 ====================================
-V2V receiver     : UDP 127.0.0.1:43806
+V2V receiver     : UDP 127.0.0.1:42954
 [t=000] [DRIVER] Requests 50 km/h
 [t=000] [DRIVER] Music on
 [t=000] [BATTERY] Initial charge 80.0 %
@@ -20,6 +20,7 @@ V2V receiver     : UDP 127.0.0.1:43806
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 0
+| Health   : NORMAL  (sensors NORMAL, battery NORMAL, network NORMAL)
 | Warnings : none (0x000)
 +----------------------------------------------------
 [t=005] [NAV] Entered cell (0,1)
@@ -31,23 +32,29 @@ V2V receiver     : UDP 127.0.0.1:43806
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 1
+| Health   : NORMAL  (sensors NORMAL, battery NORMAL, network NORMAL)
 | Warnings : none (0x000)
 +----------------------------------------------------
-[t=010] [ATTACKER] Sending well-formed speed frame: 200 km/h
-[t=010] [SECURITY] Speed reading REJECTED: IMPLAUSIBLE, 50 -> 200 km/h (limit 40 km/h per second)
+[t=010] [FAULT] Speed sensor reports 200 km/h
+[t=010] [SECURITY] Speed reading REJECTED: IMPLAUSIBLE, 200 km/h, expected 50 +/- 10 (1 in a row)
+[t=010] [HEALTH] Sensor 'speed': NORMAL -> DEGRADED, last valid reading 1 s ago
 [t=010] [NAV] Entered cell (0,2)
 +---------------- SmartEV  t =  10 s ----------------
-| Speed    :  50.0 km/h  (target 50)
-| PWM duty :  28.0 %     (brake off)
+| Speed    :  50.4 km/h  (target 50) predicted
+| PWM duty :  26.0 %     (brake off)
 | Battery  :  74.4 %     (25 C)
 | State    : CRUISE  (DRIVER REQUEST)
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 2
+| Health   : DEGRADED  (sensors DEGRADED, battery NORMAL, network DEGRADED)
 | Warnings : SECURITY (0x080)
 +----------------------------------------------------
-[t=012] [ATTACKER] Sending well-formed speed frame: 0 km/h
-[t=012] [SECURITY] Speed reading REJECTED: IMPLAUSIBLE, 51 -> 0 km/h (limit 40 km/h per second)
+[t=011] [HEALTH] Sensor 'speed': DEGRADED -> NORMAL
+[t=012] [FAULT] Speed sensor reports 0 km/h
+[t=012] [SECURITY] Speed reading REJECTED: IMPLAUSIBLE, 0 km/h, expected 51 +/- 10 (1 in a row)
+[t=012] [HEALTH] Sensor 'speed': NORMAL -> DEGRADED, last valid reading 1 s ago
+[t=013] [HEALTH] Sensor 'speed': DEGRADED -> NORMAL
 [t=015] [NAV] Entered cell (0,3)
 +---------------- SmartEV  t =  15 s ----------------
 | Speed    :  50.0 km/h  (target 50)
@@ -57,7 +64,8 @@ V2V receiver     : UDP 127.0.0.1:43806
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 3
-| Warnings : none (0x000)
+| Health   : DEGRADED  (sensors NORMAL, battery NORMAL, network DEGRADED)
+| Warnings : SECURITY (0x080)
 +----------------------------------------------------
 [t=020] [PLAUSIBILITY] LiDAR 18.0 m and camera 200.0 m disagree: using the nearer one
 [t=020] [SAFETY] Trigger: obstacle, LiDAR 18.0 m, camera 200.0 m, fused 18.00 m, closing 10.0 m/s
@@ -74,7 +82,8 @@ V2V receiver     : UDP 127.0.0.1:43806
 | Media    : MUTED
 | Coolant  : 25 C, fan off
 | Position : row 0, column 4
-| Warnings : OBSTACLE SENSOR_MISMATCH (0x104)
+| Health   : DEGRADED  (sensors NORMAL, battery NORMAL, network DEGRADED)
+| Warnings : OBSTACLE SECURITY SENSOR_MISMATCH (0x184)
 +----------------------------------------------------
 [t=021] [BATTERY] Regenerative braking: -33 km/h gives +0.66 %, charge 69.55 %
 [t=022] [BATTERY] Regenerative braking: -17 km/h gives +0.34 %, charge 69.89 %
@@ -90,6 +99,7 @@ V2V receiver     : UDP 127.0.0.1:43806
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 4
+| Health   : NORMAL  (sensors NORMAL, battery NORMAL, network NORMAL)
 | Warnings : none (0x000)
 +----------------------------------------------------
 [t=029] [NAV] Entered cell (0,5)
@@ -101,6 +111,7 @@ V2V receiver     : UDP 127.0.0.1:43806
 | Media    : PLAYING
 | Coolant  : 25 C, fan off
 | Position : row 0, column 5
+| Health   : NORMAL  (sensors NORMAL, battery NORMAL, network NORMAL)
 | Warnings : none (0x000)
 +----------------------------------------------------
 
@@ -108,7 +119,9 @@ V2V receiver     : UDP 127.0.0.1:43806
 Final charge     : 67.11 %
 Final position   : row 0, column 5 (still on the way)
 Stored faults    : 0
-CAN accepted     : 191
-CAN rejected     : 2 (unknown ID 0, length 0, checksum 0, flood 0, implausible 2)
-Controller       : finished (parent, PID 11080)
-Sensor process   : finished (child, PID 11082)
+CAN accepted     : 189
+CAN rejected     : 2 (unknown ID 0, length 0, checksum 0, flood 0,
+                   not authentic 0, old 0, duplicate 0, invalid value 0, implausible 2)
+V2V dropped      : 0
+Controller       : finished (parent, PID 9745)
+Sensor process   : finished (child, PID 9746)

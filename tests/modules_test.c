@@ -1,10 +1,15 @@
 #include <math.h>
+#include <poll.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include "auth.h"
 #include "battery.h"
 #include "check.h"
 #include "diagnostics.h"
+#include "health.h"
+#include "ipc.h"
 #include "navigation.h"
 #include "obstacle.h"
 #include "pid.h"
@@ -90,6 +95,28 @@ static void test_obstacle(void)
     a = obstacle_assess(18, 60, 10);
     CHECK(!a.sensors_agree && a.distance_m == 18 && a.brake_required,
           "disagreeing sensors: nearer one is used");
+
+    RangeInputs in = {.lidar_m = 18, .camera_m = 200, .closing_mps = 10,
+                      .own_speed_kmh = 90, .lidar_ok = true,
+                      .camera_ok = false, .closing_ok = true};
+    a = obstacle_assess_inputs(&in);
+    CHECK(near(a.distance_m, 18, 0.001) && a.brake_required && a.sensors_agree,
+          "camera lost: LiDAR alone is used");
+    in = (RangeInputs){.lidar_m = 200, .camera_m = 18, .closing_mps = 10,
+                       .camera_ok = true, .closing_ok = true};
+    CHECK(obstacle_assess_inputs(&in).brake_required,
+          "LiDAR lost: camera alone is used");
+    in.camera_ok = false;
+    CHECK(obstacle_assess_inputs(&in).range_lost, "both lost is reported");
+    in = (RangeInputs){.lidar_m = 40, .camera_m = 40, .closing_mps = 0,
+                       .own_speed_kmh = 90, .lidar_ok = true,
+                       .camera_ok = true};
+    CHECK(near(obstacle_assess_inputs(&in).ttc_s, 1.6, 0.001),
+          "closing speed lost: own speed is assumed (40 m / 25 m/s)");
+    in.own_speed_kmh = 0;
+    in.lidar_m = in.camera_m = 18;
+    CHECK(obstacle_assess_inputs(&in).brake_required,
+          "closing speed lost: keeps waiting in front of the obstacle");
 }
 
 static void test_navigation(void)
@@ -114,7 +141,8 @@ static void test_navigation(void)
           "20 s of driving is 4 cells");
     CHECK(!nav_update(&nav, false), "a stopped car does not change cell");
 
-    CHECK(nav_close_road(&nav, 4, 7) && nav.route_length == 19 &&
+    CHECK(nav_block_cell(&nav, 4, 7) && nav_replan(&nav) &&
+          nav.route_length == 19 &&
           nav.route[0].row == 0 && nav.route[0].col == 4,
           "replanned from the current cell, 18 moves");
 
@@ -137,7 +165,7 @@ static void test_navigation(void)
     }
 
     CHECK(valid, "new route has single steps through open cells only");
-    CHECK(!nav_close_road(&nav, 8, 0), "closure outside the map is refused");
+    CHECK(!nav_block_cell(&nav, 8, 0), "closure outside the map is refused");
 
     for (int i = 0; i < 18 * SECONDS_PER_CELL; i++)
         nav_update(&nav, true);
@@ -145,9 +173,9 @@ static void test_navigation(void)
     CHECK(nav_arrived(&nav), "following the new route reaches (7,7)");
 
     nav_init(&nav);
-    nav_close_road(&nav, 0, 1);
-    nav_close_road(&nav, 1, 0);
-    CHECK(nav.route_length == 0, "no route when the start is enclosed");
+    nav_block_cell(&nav, 0, 1);
+    nav_block_cell(&nav, 1, 0);
+    CHECK(!nav_replan(&nav) && nav.route_length == 0, "no route when the start is enclosed");
     CHECK(near(nav_latitude((Cell){7, 7}), 12.9375, 1e-9) &&
           near(nav_longitude((Cell){7, 7}), 77.5375, 1e-9), "GPS formulas");
 }
@@ -174,7 +202,7 @@ static void test_thermal_and_diagnostics(void)
     dtc_format(DTC_BATTERY_OVERHEAT, text);
     CHECK(strcmp(text, "P0A7E") == 0, "0x0A7E is shown as P0A7E");
 
-    ObdReadings readings = {53, 78, 60, 65};
+    ObdReadings readings = {53, 78, 60, 65, true};
     CanFrame r = diagnostics_handle((ObdRequest){0x01, 0x0D}, &readings, &list);
     CHECK(r.id == 0x7E8 && r.data[0] == 0x41 && r.data[2] == 53,
           "PID 0x0D returns the speed");
@@ -182,6 +210,20 @@ static void test_thermal_and_diagnostics(void)
     CHECK(r.data[2] == 78 + 40, "PID 0x05 returns coolant + 40");
     r = diagnostics_handle((ObdRequest){0x01, 0x5B}, &readings, &list);
     CHECK(r.data[2] == 153, "PID 0x5B returns charge x 255 / 100");
+
+    readings.coolant_temp = 220;
+    r = diagnostics_handle((ObdRequest){0x01, 0x05}, &readings, &list);
+    CHECK(r.data[2] == 255, "coolant of 220 C is limited to the largest byte");
+    r = diagnostics_handle((ObdRequest){0x01, 0x99}, &readings, &list);
+    CHECK(r.data[0] == 0x7F && r.data[2] == 0x12, "unknown PID refused");
+    r = diagnostics_handle((ObdRequest){0x09, 0}, &readings, &list);
+    CHECK(r.data[0] == 0x7F && r.data[2] == 0x12, "unknown mode refused");
+
+    readings.battery_temp = 30;
+    readings.battery_temp_ok = false;
+    r = diagnostics_handle((ObdRequest){0x04, 0}, &readings, &list);
+    CHECK(r.data[0] == 0x7F && dtc_count(&list) == 2,
+          "clearing refused while the battery temperature is unknown");
 
     CHECK(!diagnostics_try_clear(&list, 61) && dtc_count(&list) == 2,
           "clearing refused above 60 C");
@@ -191,35 +233,124 @@ static void test_thermal_and_diagnostics(void)
 
 static void test_safety(void)
 {
+    static const struct
+    {
+        SafetyReason reason;
+        SafetyPriority priority;
+        VehicleState_t state;
+        float target;
+        const char *name;
+
+    } expected[] =
+    {
+        {REASON_BATTERY_FAULT, PRIORITY_BATTERY_FAULT, STOPPED, 0,
+         "1. battery fault: STOPPED"},
+        {REASON_SPEED_LOST, PRIORITY_BATTERY_FAULT, STOPPED, 0,
+         "1. speed sensor lost: STOPPED"},
+        {REASON_BATTERY_TEMP_LOST, PRIORITY_BATTERY_FAULT, STOPPED, 0,
+         "1. battery temperature unknown: STOPPED"},
+        {REASON_BATTERY_EMPTY, PRIORITY_BATTERY_FAULT, STOPPED, 0,
+         "1. battery empty: STOPPED"},
+        {REASON_OBSTACLE, PRIORITY_OBSTACLE, BRAKE, 0, "2. obstacle: BRAKE"},
+        {REASON_RANGE_LOST, PRIORITY_OBSTACLE, BRAKE, 0,
+         "2. both distance sensors lost: BRAKE"},
+        {REASON_V2V, PRIORITY_V2V, SLOW, 20, "3. V2V warning: SLOW, 20 km/h"},
+        {REASON_LOW_BATTERY, PRIORITY_LOW_BATTERY, SLOW, 30,
+         "4. low battery: SLOW, 30 km/h"},
+        {REASON_SENSOR_DEGRADED, PRIORITY_LOW_BATTERY, SLOW, 50,
+         "4. one distance sensor lost: SLOW, 50 km/h"},
+        {REASON_DRIVER, PRIORITY_DRIVER, CRUISE, 90,
+         "5. driver request: CRUISE, 90 km/h"}
+    };
+
     printf("\nSafety arbitration\n");
 
     /* Start with everything active, then remove the winner each time. */
-    SafetyRequests r = {true, true, true, true, false, 90};
-    SafetyDecision d = safety_arbitrate(&r);
+    SafetyRequests r = {.driver_speed = 90};
 
-    CHECK(d.priority == PRIORITY_BATTERY_FAULT && d.state == STOPPED &&
-          d.target_speed == 0, "1. battery fault: STOPPED");
-    r.battery_fault = false;
-    d = safety_arbitrate(&r);
-    CHECK(d.priority == PRIORITY_OBSTACLE && d.state == BRAKE &&
-          d.target_speed == 0, "2. obstacle: BRAKE");
-    r.obstacle = false;
-    d = safety_arbitrate(&r);
-    CHECK(d.priority == PRIORITY_V2V && d.state == SLOW &&
-          d.target_speed == 20, "3. V2V warning: SLOW, 20 km/h");
-    r.v2v_warning = false;
-    d = safety_arbitrate(&r);
-    CHECK(d.priority == PRIORITY_LOW_BATTERY && d.state == SLOW &&
-          d.target_speed == 30, "4. low battery: SLOW, 30 km/h");
-    r.low_battery = false;
-    d = safety_arbitrate(&r);
-    CHECK(d.priority == PRIORITY_DRIVER && d.state == CRUISE &&
-          d.target_speed == 90, "5. driver request: CRUISE, 90 km/h");
+    for (int i = 0; i < REASON_COUNT; i++)
+        r.active[i] = true;
 
-    r.v2v_warning = true;
+    for (int i = 0; i < REASON_COUNT; i++)
+    {
+        SafetyDecision d = safety_arbitrate(&r);
+
+        CHECK(d.reason == expected[i].reason &&
+              d.priority == expected[i].priority &&
+              d.state == expected[i].state &&
+              d.target_speed == expected[i].target, expected[i].name);
+        r.active[expected[i].reason] = false;
+    }
+
+    r.active[REASON_V2V] = true;
     r.driver_speed = 10;
     CHECK(safety_arbitrate(&r).target_speed == 10,
           "a limit never raises the driver's speed");
+}
+
+static void test_health(void)
+{
+    HealthMonitor m;
+    HealthState s;
+
+    printf("\nSensor health\n");
+    health_init(&m);
+    CHECK(!health_usable(&m, SENSOR_LIDAR), "never received is not usable");
+    CHECK(health_update(&m, SENSOR_LIDAR, true, 5) == HEALTH_NORMAL,
+          "first valid reading: NORMAL");
+    CHECK(health_update(&m, SENSOR_LIDAR, false, 6) == HEALTH_DEGRADED &&
+          health_usable(&m, SENSOR_LIDAR), "1 missing: DEGRADED, still used");
+    CHECK(health_update(&m, SENSOR_LIDAR, false, 7) == HEALTH_FAULT,
+          "2 missing: FAULT");
+    health_update(&m, SENSOR_LIDAR, true, 8);
+    s = health_update(&m, SENSOR_LIDAR, true, 9);
+    CHECK(s == HEALTH_FAULT, "2 valid readings do not end the fault");
+    CHECK(health_update(&m, SENSOR_LIDAR, true, 10) == HEALTH_NORMAL,
+          "3 valid readings in a row end the fault");
+    CHECK(health_all_sensors(&m) == HEALTH_FAULT,
+          "the worst sensor decides the overall state");
+}
+
+static void test_auth(void)
+{
+    uint8_t key[16];
+    uint8_t data[15];
+
+    printf("\nAuthentication\n");
+
+    for (uint8_t i = 0; i < 16; i++)
+        key[i] = i;
+    for (uint8_t i = 0; i < 15; i++)
+        data[i] = i;
+
+    /* Example from the SipHash paper, Appendix A. */
+    CHECK(auth_siphash(key, data, 15) == 0xa129ca6149be45e5u,
+          "SipHash-2-4 matches the published example");
+    CHECK(auth_tag(AUTH_KEY_CAN, data, 15) != auth_tag(AUTH_KEY_V2V, data, 15),
+          "different keys give different tags");
+}
+
+static void test_ipc(void)
+{
+    int fd[2];
+    uint8_t value = 7;
+    CanFrame sent = can_make_frame(0x100, &value, 1);
+    CanFrame got = {0};
+
+    printf("\nPipe with time limit\n");
+    CHECK(pipe(fd) == 0, "pipe created");
+    CHECK(ipc_read_frame(fd[0], &got, 20) == IPC_TIMEOUT,
+          "nothing sent: timeout instead of endless waiting");
+    CHECK(ipc_write_frame(fd[1], &sent) &&
+          ipc_read_frame(fd[0], &got, 20) == IPC_OK && got.data[0] == 7,
+          "a frame arrives unchanged");
+    CHECK(write(fd[1], &sent, 5) == 5 &&
+          ipc_read_frame(fd[0], &got, 20) == IPC_ERROR,
+          "half a frame is an error");
+    close(fd[1]);
+    CHECK(ipc_read_frame(fd[0], &got, 20) == IPC_CLOSED,
+          "closed pipe is recognised");
+    close(fd[0]);
 }
 
 static int task_runs;
@@ -242,25 +373,78 @@ static void test_scheduler_and_plausibility(void)
         scheduler_run_tick(tasks, 1, tick, NULL);
 
     CHECK(task_runs == 15, "period 5 runs 15 times in 0..70 s");
-    CHECK(security_speed_plausible(90, 55, 1), "emergency braking plausible");
-    CHECK(!security_speed_plausible(40, 200, 1), "40 -> 200 not plausible");
+    CHECK(security_speed_plausible(vehicle_model_step(90, 0, 30, 1), 55),
+          "emergency braking plausible");
+    CHECK(!security_speed_plausible(40, 200), "40 -> 200 not plausible");
+    CHECK(security_speed_plausible(50, 60) && !security_speed_plausible(50, 61),
+          "tolerance is exactly 10 km/h");
+}
+
+/* Build a packet and check it, as if it had just been received. */
+static V2vStatus check_packet(V2vReceiver *rx, uint16_t sender,
+                              uint16_t sequence, uint32_t sent,
+                              const char *text, uint32_t now)
+{
+    uint8_t packet[V2V_MAX_PACKET];
+    size_t size = v2v_build_packet(packet, sender, sequence, sent, text);
+
+    return v2v_check_packet(rx, packet, size, now);
 }
 
 static void test_v2v(void)
 {
     uint16_t port = 0;
-    int fd = v2v_open(&port);
+    V2vReceiver rx;
+    uint8_t packet[V2V_MAX_PACKET];
 
     printf("\nV2V over UDP\n");
-    CHECK(fd >= 0 && port != 0, "socket bound to 127.0.0.1");
-    CHECK(!v2v_poll(fd), "no packet: no warning and no blocking");
-    v2v_send(port, "BRAKE!");
-    v2v_send(port, "brake");
-    v2v_send(port, "GO");
-    CHECK(!v2v_poll(fd), "other packets dropped");
-    v2v_send(port, "BRAKE");
-    CHECK(v2v_poll(fd), "BRAKE accepted");
-    close(fd);
+    CHECK(v2v_open(&rx, &port) && port != 0, "socket bound to 127.0.0.1");
+    CHECK(!v2v_receive(&rx, 10, 0, 0), "no packet: no warning and no blocking");
+    CHECK(!v2v_receive(&rx, 10, 1, 20), "missing packet: waiting is limited");
+
+    static const char *const others[] = {"BRAKE!", "brake", "GO"};
+
+    for (uint16_t i = 0; i < 3; i++)
+        v2v_send(port, packet, v2v_build_packet(packet, V2V_TRUSTED_SENDER,
+                                                (uint16_t)(i + 1), 10,
+                                                others[i]));
+
+    v2v_send(port, (const uint8_t *)"BRAKE", 5);
+    CHECK(!v2v_receive(&rx, 10, 4, 200) && rx.dropped == 4,
+          "other packets dropped, also BRAKE without protection");
+
+    size_t size = v2v_build_packet(packet, V2V_TRUSTED_SENDER, 4, 10, "BRAKE");
+
+    v2v_send(port, packet, size);
+    CHECK(v2v_receive(&rx, 10, 1, 200), "BRAKE accepted");
+    CHECK(v2v_check_packet(&rx, packet, size, 10) == V2V_ERR_REPEATED,
+          "repeated packet refused");
+    packet[size - 1] ^= 1;
+    CHECK(v2v_check_packet(&rx, packet, size, 10) == V2V_ERR_AUTH,
+          "changed packet refused");
+    CHECK(check_packet(&rx, 0x0BAD, 5, 10, "BRAKE", 10) == V2V_ERR_SENDER,
+          "unknown sender refused");
+    CHECK(check_packet(&rx, V2V_TRUSTED_SENDER, 5, 8, "BRAKE", 10) ==
+          V2V_ERR_OLD, "packet older than 1 s refused");
+    CHECK(check_packet(&rx, V2V_TRUSTED_SENDER, 5, 11, "BRAKE", 10) ==
+          V2V_ERR_OLD, "packet from the future refused");
+    CHECK(check_packet(&rx, V2V_TRUSTED_SENDER, 5, 9, "BRAKE", 10) == V2V_OK,
+          "packet that is 1 s old accepted");
+
+    /* The sensor process announces a packet that is still on its way. */
+    size = v2v_build_packet(packet, V2V_TRUSTED_SENDER, 6, 10, "BRAKE");
+    pid_t sender = fork();
+
+    if (sender == 0)
+    {
+        poll(NULL, 0, 50);
+        _exit(v2v_send(port, packet, size) ? 0 : 1);
+    }
+
+    CHECK(sender > 0 && v2v_receive(&rx, 10, 1, 2000),
+          "announced packet that arrives 50 ms late is still used");
+    waitpid(sender, NULL, 0);
+    close(rx.socket_fd);
 }
 
 int main(void)
@@ -272,6 +456,9 @@ int main(void)
     test_navigation();
     test_thermal_and_diagnostics();
     test_safety();
+    test_health();
+    test_auth();
+    test_ipc();
     test_scheduler_and_plausibility();
     test_v2v();
     printf("\n");

@@ -139,7 +139,7 @@ uint8_t astar_find_path(const bool blocked[GRID_SIZE][GRID_SIZE],
     return 0; /* the open set is empty: no route */
 }
 
-static bool plan_from_here(Navigator *nav)
+bool nav_replan(Navigator *nav)
 {
     nav->route_length = astar_find_path(nav->blocked, nav->position, nav->goal,
                                         nav->route);
@@ -158,16 +158,15 @@ bool nav_init(Navigator *nav)
             nav->blocked[row][col] = city_map[row][col] == '#';
     }
 
-    return plan_from_here(nav);
+    return nav_replan(nav);
 }
 
-bool nav_close_road(Navigator *nav, uint8_t row, uint8_t col)
+bool nav_block_cell(Navigator *nav, uint8_t row, uint8_t col)
 {
     if (row >= GRID_SIZE || col >= GRID_SIZE)
         return false;
 
     nav->blocked[row][col] = true;
-    plan_from_here(nav);
     return true;
 }
 

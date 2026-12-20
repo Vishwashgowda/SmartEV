@@ -20,13 +20,27 @@ typedef enum
     EV_V2V,             /* text */
     EV_COOLANT,         /* C */
     EV_BATTERY_TEMP,    /* C */
+    EV_OBD_READ,
+    EV_OBD_CLEAR,
+
+    /* Attacks by someone who does not know the key. */
     EV_ATTACK_UNKNOWN,
     EV_ATTACK_LENGTH,
     EV_ATTACK_FLOOD,    /* total speed frames in the tick */
     EV_ATTACK_CHECKSUM,
-    EV_SPOOF_SPEED,     /* km/h, well-formed frame with a false value */
-    EV_OBD_READ,
-    EV_OBD_CLEAR
+    EV_ATTACK_REPLAY,   /* repeat the speed frame of the previous tick */
+    EV_ATTACK_DUPLICATE,/* repeat the speed frame of this tick */
+    EV_SPOOF_SPEED,     /* km/h, everything correct except the tag */
+    EV_V2V_FORGED,      /* text, wrong tag */
+    EV_V2V_UNKNOWN,     /* text, correct tag but unknown sender */
+    EV_V2V_REPLAY,      /* repeat the last genuine packet */
+
+    /* Faults of genuine parts. */
+    EV_FAULTY_SPEED,    /* km/h: the sensor itself reports a false value */
+    EV_FAULTY_DRIVER,   /* km/h: driver request beyond the permitted range */
+    EV_DROP,            /* sensor, ticks: the sensor sends nothing */
+    EV_SIM_DELAY,       /* ms: the sensor process answers late */
+    EV_SIM_EXIT         /* the sensor process ends unexpectedly */
 
 } EventType;
 
@@ -45,6 +59,7 @@ typedef struct
     uint32_t duration;  /* last tick, inclusive */
     uint8_t initial_soc;
     uint16_t v2v_port;
+    int ipc_timeout_ms; /* waiting time per attempt */
     float pid_kp;
     float pid_ki;
     float pid_kd;

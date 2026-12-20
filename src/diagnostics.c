@@ -5,7 +5,6 @@
 #include "log.h"
 #include "thermal.h"
 
-#define OBD_POSITIVE           0x40 /* response mode = request mode + 0x40 */
 #define OBD_NEGATIVE           0x7F
 #define OBD_ERR_NOT_SUPPORTED  0x12
 #define OBD_ERR_CONDITIONS     0x22
@@ -29,10 +28,7 @@ bool dtc_add(DtcList *list, uint16_t code, uint32_t tick)
     DtcNode *node = malloc(sizeof(*node));
 
     if (node == NULL)
-    {
-        perror("DTC storage");
         return false;
-    }
 
     node->code = code;
     node->tick = tick;
@@ -92,6 +88,15 @@ static CanFrame respond_error(uint8_t mode, uint8_t reason)
     return respond(data, sizeof(data));
 }
 
+/* Round and limit to one byte. Converting 260.0f directly is undefined in C. */
+static uint8_t to_byte(float value)
+{
+    if (value <= 0.0f)
+        return 0;
+
+    return value >= 255.0f ? 255 : (uint8_t)(value + 0.5f);
+}
+
 static CanFrame handle_live_data(uint8_t pid, const ObdReadings *readings)
 {
     uint8_t data[] = {OBD_MODE_LIVE_DATA + OBD_POSITIVE, pid, 0};
@@ -99,19 +104,19 @@ static CanFrame handle_live_data(uint8_t pid, const ObdReadings *readings)
     switch (pid)
     {
         case OBD_PID_SPEED:
-            data[2] = (uint8_t)(readings->speed + 0.5f);
+            data[2] = to_byte(readings->speed);
             log_msg("OBD", "PID 0x0D vehicle speed   : %.0f km/h",
                     readings->speed);
             break;
 
         case OBD_PID_COOLANT: /* sent with an offset of 40 degrees */
-            data[2] = (uint8_t)(readings->coolant_temp + 40.0f);
+            data[2] = to_byte(readings->coolant_temp + 40.0f);
             log_msg("OBD", "PID 0x05 coolant temp    : %.0f C",
                     readings->coolant_temp);
             break;
 
         case OBD_PID_BATTERY: /* 0..100 % is sent as 0..255 */
-            data[2] = (uint8_t)(readings->battery_soc * 255.0f / 100.0f);
+            data[2] = to_byte(readings->battery_soc * 255.0f / 100.0f);
             log_msg("OBD", "PID 0x5B battery charge  : %.1f %%",
                     readings->battery_soc);
             break;
@@ -153,6 +158,13 @@ static CanFrame handle_read_dtc(const DtcList *list)
 
 static CanFrame handle_clear_dtc(const ObdReadings *readings, DtcList *list)
 {
+    if (!readings->battery_temp_ok)
+    {
+        log_msg("OBD", "Clear fault codes: REFUSED, battery temperature is "
+                "unknown");
+        return respond_error(OBD_MODE_CLEAR_DTC, OBD_ERR_CONDITIONS);
+    }
+
     if (!diagnostics_try_clear(list, readings->battery_temp))
     {
         log_msg("OBD", "Clear fault codes: REFUSED, battery %.0f C is above "

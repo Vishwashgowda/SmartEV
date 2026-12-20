@@ -24,6 +24,8 @@ ObstacleAssessment obstacle_assess(float lidar_m, float camera_m,
     ObstacleAssessment result;
     float difference = lidar_m - camera_m;
 
+    result.range_lost = false;
+
     result.sensors_agree = difference <= RANGE_MISMATCH_M &&
                            difference >= -RANGE_MISMATCH_M;
 
@@ -37,4 +39,29 @@ ObstacleAssessment obstacle_assess(float lidar_m, float camera_m,
     result.brake_required = result.ttc_s < TTC_BRAKE_S;
 
     return result;
+}
+
+ObstacleAssessment obstacle_assess_inputs(const RangeInputs *in)
+{
+    if (!in->lidar_ok && !in->camera_ok)
+        return (ObstacleAssessment){.ttc_s = INFINITY, .sensors_agree = true,
+                                    .range_lost = true};
+
+    float lidar = in->lidar_ok ? in->lidar_m : in->camera_m;
+    float camera = in->camera_ok ? in->camera_m : in->lidar_m;
+    float closing = in->closing_mps;
+
+    if (!in->closing_ok)
+    {
+        /*
+         * Worst case: a standing obstacle approaches at our own speed. The
+         * minimum keeps the car waiting in front of it after it has stopped.
+         */
+        closing = in->own_speed_kmh / 3.6f;
+
+        if (closing < CLOSING_FALLBACK_MPS)
+            closing = CLOSING_FALLBACK_MPS;
+    }
+
+    return obstacle_assess(lidar, camera, closing);
 }
