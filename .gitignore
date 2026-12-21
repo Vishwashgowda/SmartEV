@@ -6,3 +6,6 @@
 /logs/run_*.log
 /logs/gps_*.csv
 /logs/telemetry_*.csv
+
+# Telemetry written by ./run.sh --csv / --web
+/data/

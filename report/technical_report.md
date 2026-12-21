@@ -318,6 +318,12 @@ of sensors, battery and network.
 brake, charge, temperatures, position, warnings and the state of each sensor. It
 can be opened in a spreadsheet, and the fault tests read it.
 
+The row is built as one `TelemetrySnapshot` and written by `src/telemetry.c`.
+Later columns add the media state, active safety priority, driver request,
+obstacle distance and time to collision, V2V state, CAN counters, fault codes
+and route. The same file feeds the ncurses dashboard (`./run.sh --tui`) and the
+web replay (`./run.sh --web`); see `UI_ARCHITECTURE.md`.
+
 ## 19. Cooperative scheduler
 
 A table lists each task with its period and function pointer. In every tick, the

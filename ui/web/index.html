@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartEV Mission Replay</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <div>
+      <h1>SmartEV Mission Replay</h1>
+      <p class="sub">The 70-Second Drive &middot; telemetry viewer</p>
+    </div>
+  </div>
+  <div class="loaders">
+    <label class="file-btn primary">
+      <input type="file" id="csv-input" accept=".csv,text/csv">
+      Open telemetry CSV
+    </label>
+    <label class="file-btn">
+      <input type="file" id="log-input" accept=".log,.txt,text/plain">
+      Add run log (optional)
+    </label>
+  </div>
+  <div class="file-info" id="file-info">No file loaded</div>
+</header>
+
+<div class="banner error" id="error" role="alert" hidden></div>
+<div class="banner notice" id="notice" role="status" hidden></div>
+
+<section class="welcome" id="welcome">
+  <h2>Replay a SmartEV run</h2>
+  <ol>
+    <li>Run the simulation with telemetry export:
+      <code>./run.sh --csv</code> (or <code>./run.sh --web</code>).</li>
+    <li>Choose <code>data/telemetry.csv</code> with <b>Open telemetry CSV</b>.</li>
+    <li>Optionally add <code>logs/run.log</code> for the full event log,
+      the planned route and road closures.</li>
+  </ol>
+  <p class="dim">Everything stays in this browser: no server, nothing is uploaded.
+    The page only reads the files; it cannot change the simulation.</p>
+</section>
+
+<main id="main" hidden>
+
+  <section class="transport" aria-label="Replay controls">
+    <div class="buttons">
+      <button id="btn-restart" title="Restart (Home)">&#x23EE;</button>
+      <button id="btn-back" title="Previous second (&larr;)">&#x23F4;</button>
+      <button id="btn-play" class="play" title="Play / pause (space)">&#x25B6;</button>
+      <button id="btn-fwd" title="Next second (&rarr;)">&#x23F5;</button>
+      <button id="btn-end" title="Last second (End)">&#x23ED;</button>
+    </div>
+    <div class="seek">
+      <input type="range" id="seek" min="0" max="0" value="0" step="1"
+             aria-label="Seek">
+      <canvas id="timeline" height="18" aria-label="State timeline"></canvas>
+    </div>
+    <div class="clock">
+      <span class="tick" id="tick">t = 0 s</span>
+      <span class="state-badge" id="state-badge">&mdash;</span>
+    </div>
+    <label class="speed">Speed
+      <select id="rate">
+        <option value="0.5">0.5&times;</option>
+        <option value="1">1&times;</option>
+        <option value="2">2&times;</option>
+        <option value="4" selected>4&times;</option>
+        <option value="8">8&times;</option>
+        <option value="16">16&times;</option>
+      </select>
+    </label>
+  </section>
+
+  <section class="cards">
+    <article class="card">
+      <h3>Vehicle</h3>
+      <div class="big"><span id="v-speed">N/A</span><small>km/h</small></div>
+      <div class="bar"><i id="v-speed-bar"></i></div>
+      <dl>
+        <dt>Target</dt><dd id="v-target">N/A</dd>
+        <dt>Driver asks</dt><dd id="v-driver">N/A</dd>
+        <dt>PWM duty</dt><dd id="v-pwm">N/A</dd>
+        <dt>Brake</dt><dd id="v-brake">N/A</dd>
+        <dt>Media</dt><dd id="v-media">N/A</dd>
+      </dl>
+    </article>
+
+    <article class="card">
+      <h3>Battery &amp; cooling</h3>
+      <div class="big"><span id="b-soc">N/A</span><small>% charge</small></div>
+      <div class="bar"><i id="b-soc-bar"></i></div>
+      <dl>
+        <dt>Battery temp</dt><dd id="b-btemp">N/A</dd>
+        <dt>Coolant temp</dt><dd id="b-ctemp">N/A</dd>
+        <dt>Fan</dt><dd id="b-fan">N/A</dd>
+        <dt>Warnings</dt><dd id="b-warn">N/A</dd>
+      </dl>
+    </article>
+
+    <article class="card">
+      <h3>Sensor health</h3>
+      <dl class="health" id="health">
+      </dl>
+    </article>
+
+    <article class="card">
+      <h3>Safety supervisor</h3>
+      <dl>
+        <dt>Mode</dt><dd id="s-state">N/A</dd>
+        <dt>Reason</dt><dd id="s-reason">N/A</dd>
+        <dt title="1 is the most important of 5">Priority</dt><dd id="s-priority">N/A</dd>
+        <dt>Obstacle</dt><dd id="s-distance">N/A</dd>
+        <dt>Time to collision</dt><dd id="s-ttc">N/A</dd>
+        <dt>V2V limit</dt><dd id="s-v2v">N/A</dd>
+      </dl>
+    </article>
+
+    <article class="card">
+      <h3>Network &amp; security</h3>
+      <dl>
+        <dt>CAN accepted</dt><dd id="n-accepted">N/A</dd>
+        <dt>CAN rejected</dt><dd id="n-rejected">N/A</dd>
+        <dt>&ensp;not authentic</dt><dd id="n-auth">N/A</dd>
+        <dt>&ensp;old / copy</dt><dd id="n-replay">N/A</dd>
+        <dt>&ensp;flooded</dt><dd id="n-flood">N/A</dd>
+        <dt>Implausible</dt><dd id="n-implaus">N/A</dd>
+        <dt>V2V dropped</dt><dd id="n-v2vdrop">N/A</dd>
+        <dt>Fault codes</dt><dd id="n-dtc">N/A</dd>
+      </dl>
+    </article>
+  </section>
+
+  <section class="charts">
+    <article class="card chart-card">
+      <h3>Speed <span class="legend"><i class="c-speed"></i>actual
+        <i class="c-target"></i>target <i class="c-driver"></i>driver</span></h3>
+      <canvas class="chart" id="chart-speed"></canvas>
+    </article>
+    <article class="card chart-card">
+      <h3>Motor <span class="legend"><i class="c-pwm"></i>PWM %
+        <i class="c-brake"></i>brake km/h/s</span></h3>
+      <canvas class="chart" id="chart-motor"></canvas>
+    </article>
+    <article class="card chart-card">
+      <h3>State of charge <span class="legend"><i class="c-soc"></i>SOC %</span></h3>
+      <canvas class="chart" id="chart-soc"></canvas>
+    </article>
+    <article class="card chart-card">
+      <h3>Temperatures <span class="legend"><i class="c-btemp"></i>battery
+        <i class="c-ctemp"></i>coolant &deg;C</span></h3>
+      <canvas class="chart" id="chart-temp"></canvas>
+    </article>
+  </section>
+
+  <section class="bottom">
+    <article class="card map-card">
+      <h3>Mission <span class="dim" id="m-route"></span></h3>
+      <canvas id="map" width="320" height="320" aria-label="Route map"></canvas>
+      <p class="dim small" id="m-note"></p>
+    </article>
+    <article class="card log-card">
+      <h3>Event log <span class="dim" id="log-source"></span></h3>
+      <ol class="events" id="events"></ol>
+    </article>
+  </section>
+</main>
+
+<footer class="foot dim">
+  Keys: space play/pause &middot; &larr; &rarr; step &middot; Home / End jump
+  &middot; click a chart, the timeline or an event to seek
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

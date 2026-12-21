@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "battery.h"
 #include "can.h"
@@ -13,6 +14,7 @@
 #include "safety.h"
 #include "scheduler.h"
 #include "security.h"
+#include "telemetry.h"
 #include "thermal.h"
 #include "v2v.h"
 #include "vehicle.h"
@@ -64,6 +66,7 @@ typedef struct
     float braked_kmh;           /* speed lost under braking in the last tick */
     bool battery_fault;         /* overheated and not cleared yet */
     SafetyReason reason;        /* who is in control now */
+    SafetyPriority priority;    /* its level, 1..5 */
 
 } Controller;
 
@@ -599,6 +602,7 @@ static bool task_safety(void *context, uint32_t tick)
     }
 
     c->reason = decision.reason;
+    c->priority = decision.priority;
     v->state = decision.state;
     v->target_speed = decision.target_speed;
 
@@ -748,40 +752,86 @@ static bool task_gps(void *context, uint32_t tick)
     return true;
 }
 
-/* Print a value, or nothing if the sensor is lost: never a misleading zero. */
-static void write_optional(FILE *file, bool known, float value)
+/* Collect the values every interface needs into one snapshot. */
+static void fill_snapshot(const Controller *c, uint32_t tick,
+                          TelemetrySnapshot *t)
 {
-    if (known)
-        fprintf(file, "%.2f", value);
+    const VehicleContext_t *v = &c->vehicle;
+    const SecurityStats *s = &c->security;
+    const Navigator *nav = &c->nav;
 
-    fputc(',', file);
+    *t = (TelemetrySnapshot)
+    {
+        .tick = tick,
+        .state = state_name(v->state),
+        .reason = safety_reason_name(c->reason),
+        .speed_kmh = v->actual_speed,
+        .target_kmh = v->target_speed,
+        .pwm_percent = v->pwm_duty,
+        .brake_kmh_per_s = v->brake_rate,
+        .soc_percent = c->battery.soc,
+        .battery_temp_known = health_usable(&c->health, SENSOR_BATTERY_TEMP),
+        .battery_temp_c = c->sensors.battery_temp,
+        .coolant_temp_known = health_usable(&c->health, SENSOR_COOLANT_TEMP),
+        .coolant_temp_c = c->sensors.coolant_temp,
+        .fan_on = v->fan_on,
+        .warnings = v->warnings,
+        .row = nav->position.row,
+        .col = nav->position.col,
+        .health = health_name(vehicle_health(c)),
+        .media = media_name(v->media),
+        .priority = (int)c->priority,
+        .driver_kmh = c->sensors.driver_speed,
+        .distance_known = !c->obstacle.range_lost,
+        .distance_m = c->obstacle.distance_m,
+        .ttc_s = c->obstacle.ttc_s,
+        .v2v_active = tick < c->v2v_until,
+        .can_accepted = s->accepted,
+        .can_rejected = security_total_rejected(s),
+        .can_not_authentic = s->not_authentic,
+        .can_stale = s->stale,
+        .can_duplicate = s->duplicate,
+        .can_flooded = s->flooded,
+        .speed_implausible = s->implausible,
+        .v2v_dropped = c->v2v.dropped,
+        .dtc_count = dtc_count(&c->faults),
+        .route_exists = nav->route_length > 0,
+        .route_moves_left = nav->route_length > 0
+            ? (unsigned)(nav->route_length - 1 - nav->route_index) : 0,
+        .arrived = nav_arrived(nav)
+    };
+
+    for (int i = 0; i < SENSOR_COUNT; i++)
+        t->sensor_health[i] = health_name(c->health.sensor[i].state);
+
+    size_t used = 0;
+
+    for (const DtcNode *n = c->faults.head; n != NULL; n = n->next)
+    {
+        char code[6];
+
+        dtc_format(n->code, code);
+
+        if (used + strlen(code) + 2 > sizeof(t->dtc_codes))
+            break; /* the count is still complete */
+
+        used += (size_t)snprintf(t->dtc_codes + used,
+                                 sizeof(t->dtc_codes) - used, "%s%s",
+                                 used ? " " : "", code);
+    }
 }
 
-/* One CSV row per second, for spreadsheets and plots. */
+/* One CSV row per second, for spreadsheets, plots and the dashboards. */
 static bool task_telemetry(void *context, uint32_t tick)
 {
     Controller *c = context;
-    const VehicleContext_t *v = &c->vehicle;
-    FILE *file = c->telemetry_file;
+    TelemetrySnapshot snapshot;
 
-    fprintf(file, "%u,%s,%s,%.1f,%.0f,%.0f,%.0f,%.2f,", (unsigned)tick,
-            state_name(v->state), safety_reason_name(c->reason),
-            v->actual_speed, v->target_speed, v->pwm_duty, v->brake_rate,
-            c->battery.soc);
-    write_optional(file, health_usable(&c->health, SENSOR_BATTERY_TEMP),
-                   c->sensors.battery_temp);
-    write_optional(file, health_usable(&c->health, SENSOR_COOLANT_TEMP),
-                   c->sensors.coolant_temp);
-    fprintf(file, "%d,0x%03X,%u,%u,%s", v->fan_on, v->warnings,
-            c->nav.position.row, c->nav.position.col,
-            health_name(vehicle_health(c)));
+    fill_snapshot(c, tick, &snapshot);
 
-    for (int i = 0; i < SENSOR_COUNT; i++)
-        fprintf(file, ",%s", health_name(c->health.sensor[i].state));
-
-    fputc('\n', file);
-
-    if (ferror(file))
+    /* Flushed every second, so that a live dashboard sees each row at once. */
+    if (!telemetry_write_row(c->telemetry_file, &snapshot) ||
+        fflush(c->telemetry_file) != 0)
     {
         perror("Telemetry log");
         return false;
@@ -888,7 +938,8 @@ bool controller_run(const ControllerSetup *setup)
                     .v2v = setup->v2v,
                     .vehicle = {.state = STOPPED},
                     .obstacle = {.sensors_agree = true},
-                    .reason = REASON_DRIVER};
+                    .reason = REASON_DRIVER,
+                    .priority = PRIORITY_DRIVER};
 
     health_init(&c.health);
     pid_init(&c.pid, scenario->pid_kp, scenario->pid_ki, scenario->pid_kd,
@@ -896,10 +947,12 @@ bool controller_run(const ControllerSetup *setup)
 
     c.gps_file = open_csv(setup->gps_path,
                           "time,row,column,latitude,longitude");
-    c.telemetry_file = open_csv(setup->telemetry_path,
-        "time,state,reason,speed_kmh,target_kmh,pwm_percent,brake_kmh_per_s,"
-        "soc_percent,battery_temp_c,coolant_temp_c,fan,warnings,row,column,"
-        "health,speed,lidar,camera,closing,battery_temp,coolant");
+    c.telemetry_file = fopen(setup->telemetry_path, "w");
+
+    if (c.telemetry_file == NULL)
+        perror(setup->telemetry_path);
+    else if (!telemetry_write_header(c.telemetry_file))
+        perror(setup->telemetry_path);
 
     /* nav_init() plans the initial route. */
     bool ok = c.gps_file != NULL && c.telemetry_file != NULL &&

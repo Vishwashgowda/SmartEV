@@ -16,6 +16,7 @@
 #include "safety.h"
 #include "scheduler.h"
 #include "security.h"
+#include "telemetry.h"
 #include "thermal.h"
 #include "v2v.h"
 #include "vehicle_model.h"
@@ -447,6 +448,81 @@ static void test_v2v(void)
     close(rx.socket_fd);
 }
 
+static void test_telemetry(void)
+{
+    printf("\n-- Telemetry CSV --\n");
+
+    CHECK(telemetry_column_count() == 40 &&
+          strcmp(telemetry_column_name(0), "time") == 0 &&
+          strcmp(telemetry_column_name(20), "coolant") == 0 &&
+          strcmp(telemetry_column_name(39), "arrived") == 0 &&
+          telemetry_column_name(40) == NULL,
+          "40 columns, the first 21 as before");
+
+    TelemetrySnapshot s = {
+        .tick = 7, .state = "BRAKE", .reason = "OBSTACLE",
+        .speed_kmh = 42.25f, .target_kmh = 0, .pwm_percent = 0,
+        .brake_kmh_per_s = 30, .soc_percent = 75.5f,
+        .battery_temp_known = false, .coolant_temp_known = true,
+        .coolant_temp_c = 80, .warnings = 0x004, .row = 0, .col = 2,
+        .health = "NORMAL", .media = "MUTED", .priority = 2,
+        .driver_kmh = 90, .distance_known = true, .distance_m = 18.2f,
+        .ttc_s = 1.82f, .dtc_codes = "P0A7E, \"x\""
+    };
+    for (int i = 0; i < SENSOR_COUNT; i++)
+        s.sensor_health[i] = "NORMAL";
+
+    FILE *file = tmpfile();
+    char line[512] = "";
+    char *fields[64];
+
+    CHECK(file != NULL && telemetry_write_header(file) &&
+          telemetry_write_row(file, &s), "header and row written");
+
+    s.distance_known = false;           /* both distance sensors lost */
+    telemetry_write_row(file, &s);
+    s.distance_known = true;
+    s.ttc_s = INFINITY;                 /* nothing approaching */
+    telemetry_write_row(file, &s);
+
+    rewind(file);
+    CHECK(fgets(line, sizeof(line), file) != NULL &&
+          telemetry_split_line(line, fields, 64) == 40,
+          "header splits into 40 fields");
+
+    CHECK(fgets(line, sizeof(line), file) != NULL &&
+          strstr(line, "7,BRAKE,OBSTACLE,42.2,0,0,30,75.50,,80.00,") == line,
+          "row starts as before; unknown battery temperature is empty");
+    CHECK(strstr(line, ",\"P0A7E, \"\"x\"\"\",") != NULL,
+          "text with a comma and quotes is quoted and escaped");
+
+    int count = telemetry_split_line(line, fields, 64);
+    CHECK(count == 40 && strcmp(fields[36], "P0A7E, \"x\"") == 0 &&
+          strcmp(fields[24], "18.20") == 0 && strcmp(fields[25], "1.82") == 0,
+          "row splits back into the same 40 values");
+
+    CHECK(fgets(line, sizeof(line), file) != NULL &&
+          telemetry_split_line(line, fields, 64) == 40 &&
+          fields[24][0] == '\0' && fields[25][0] == '\0',
+          "lost distance: distance and TTC are empty, not zero");
+    CHECK(fgets(line, sizeof(line), file) != NULL &&
+          telemetry_split_line(line, fields, 64) == 40 &&
+          strcmp(fields[25], "inf") == 0, "no approaching object: TTC inf");
+
+    char unclosed[] = "1,\"abc\n";
+    char after[] = "1,\"a\"b,2\n";
+    char inside[] = "1,a\"b\n";
+    char many[] = "1,2,3,4\n";
+    CHECK(telemetry_split_line(unclosed, fields, 64) == -1 &&
+          telemetry_split_line(after, fields, 64) == -1 &&
+          telemetry_split_line(inside, fields, 64) == -1 &&
+          telemetry_split_line(many, fields, 3) == -1,
+          "malformed lines and too many fields are refused");
+
+    if (file != NULL)
+        fclose(file);
+}
+
 int main(void)
 {
     printf("\n===== SmartEV MODULE TESTS =====\n");
@@ -461,6 +537,7 @@ int main(void)
     test_ipc();
     test_scheduler_and_plausibility();
     test_v2v();
+    test_telemetry();
     printf("\n");
     return check_result();
 }
