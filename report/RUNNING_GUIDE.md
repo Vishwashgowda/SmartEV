@@ -130,10 +130,20 @@ recording at 4 seconds of drive per real second (1 to 32 with `+`/`-`).
 |---|---|
 | `space` | pause / play |
 | `<-` `->` | one second back / forward (pauses) |
-| `Home` / `e` or `End` | first / last second |
+| `e` | last second |
 | `r` | restart from the first second and play |
 | `+` `-` | faster / slower |
 | `q`, `Ctrl+C` | quit (restores the terminal, stops the simulation) |
+| `Up` / `Down` | event log: one event up / down |
+| `PgUp` / `PgDn` | event log: one page up / down |
+| `Home` / `End` | event log: oldest event / newest event |
+
+The event log keys move only the log, never the replay time or play state.
+The log shows the events up to the second on screen and follows the newest
+one. Scrolling up stops that (the frame shows `scrolled - End to follow`)
+until you press `End`. The title shows the position, e.g.
+`Event log (12-23 of 45)`, and arrows on the bottom border count the older
+and newer events out of view.
 
 The terminal must be at least 80 columns x 24 lines; it may be resized at any
 time. The dashboard needs a real terminal. Run directly, it also replays a saved run

@@ -96,6 +96,11 @@ typedef struct
     int rate;                   /* ticks per second */
     double next_step;
 
+    /* Event log view. Only the view moves: no event is ever dropped because
+       it is scrolled out of sight. */
+    bool follow;                /* keep the newest event in view */
+    int log_top;                /* first line shown when not following */
+
 } Dashboard;
 
 static volatile sig_atomic_t stop_requested = 0;
@@ -148,6 +153,8 @@ static void add_event(Dashboard *d, int tick, int colour, const char *text)
         memmove(d->events, d->events + 1,
                 sizeof(d->events[0]) * (MAX_EVENTS - 1));
         d->event_count--;
+        if (d->log_top > 0)
+            d->log_top--;       /* the lines on screen stay in place */
     }
 
     Event *e = &d->events[d->event_count++];
@@ -688,27 +695,137 @@ static void draw_panels(const Dashboard *d, const Row *r, int top, int h)
     }
 }
 
-static void draw_events(const Dashboard *d, const Row *r, int top, int h)
+/* Height of the upper panels; the event log takes the rest. */
+static int panel_height(void)
 {
-    frame(top, 0, h, COLS, d->have_log ? "Event log" :
-          "Event log (state changes only: no run log loaded)");
+    return LINES >= 32 ? 16 : 14;
+}
 
-    int tick = r != NULL ? atoi(r->field[0]) : -1;
-    int visible[MAX_EVENTS];
+/* Number of event lines that fit inside the event log frame. */
+static int log_lines(void)
+{
+    int lines = LINES - 2 - panel_height() - 2;
+
+    return lines > 1 ? lines : 1;
+}
+
+/* Events that have happened by the second on screen (timed events come in
+   time order, so these are the first ones; untimed ones are always shown).
+   Their indexes go into list, which may be NULL. */
+static int log_events(const Dashboard *d, int list[])
+{
+    int tick = d->row_count > 0 ? atoi(d->rows[d->shown].field[0]) : -1;
     int n = 0;
 
     for (int i = 0; i < d->event_count; i++)
     {
         if (d->events[i].tick <= tick)
-            visible[n++] = i;
+        {
+            if (list != NULL)
+                list[n] = i;
+            n++;
+        }
     }
 
-    int lines = h - 2;
-    int first = n > lines ? n - lines : 0;
+    return n;
+}
 
-    for (int k = first; k < n; k++)
+/* First line in view: the newest page when following, otherwise the line
+   the user scrolled to, kept inside the list. */
+static int log_first(const Dashboard *d, int n, int lines)
+{
+    int last_page = n > lines ? n - lines : 0;
+
+    if (d->follow || d->log_top > last_page)
+        return last_page;
+
+    return d->log_top < 0 ? 0 : d->log_top;
+}
+
+/* Up/Down/PgUp/PgDn/Home/End. Changes the view only, never the replay. */
+static void scroll_log(Dashboard *d, int key)
+{
+    int n = log_events(d, NULL);
+    int lines = log_lines();
+    int last_page = n > lines ? n - lines : 0;
+    int first = log_first(d, n, lines);
+    int target = first;
+
+    switch (key)
     {
-        const Event *e = &d->events[visible[k]];
+        case KEY_UP:    target = first - 1; break;
+        case KEY_DOWN:  target = first + 1; break;
+        case KEY_PPAGE: target = first - lines; break;
+        case KEY_NPAGE: target = first + lines; break;
+        case KEY_HOME:  target = 0; break;
+        case KEY_END:   d->follow = true; return;
+        default: return;
+    }
+
+    if (target < 0)
+        target = 0;
+    if (target > last_page)
+        target = last_page;
+
+    /* Scrolling up stops following; only End starts it again. Moving down
+       while following changes nothing: the view is already at the end. */
+    if (d->follow && target >= first)
+        return;
+
+    d->follow = false;
+    d->log_top = target;
+}
+
+static void draw_events(const Dashboard *d, int top, int h)
+{
+    static int list[MAX_EVENTS];   /* static: no 2 kB on the stack per draw */
+    int n = log_events(d, list);
+    int lines = h - 2;
+    int first = log_first(d, n, lines);
+    int shown = n - first < lines ? n - first : lines;
+    char title[96];
+
+    if (n == 0)
+        snprintf(title, sizeof(title), "Event log (none yet)");
+    else
+        snprintf(title, sizeof(title), "Event log (%d-%d of %d)%s",
+                 first + 1, first + shown, n,
+                 d->have_log ? "" : ", state changes only");
+
+    frame(top, 0, h, COLS, title);
+
+    /* Right side of the frame: following or not, and what is out of view. */
+    const char *mode = d->follow ? " following " : " scrolled - End to follow ";
+    int mode_colour = d->follow ? C_DIM : C_WARN;
+
+    attron(COLOR_PAIR(mode_colour) | (d->follow ? 0 : A_BOLD));
+    mvprintw(top, COLS - 2 - (int)strlen(mode), "%s", mode);
+    attroff(COLOR_PAIR(mode_colour) | A_BOLD);
+
+    attron(COLOR_PAIR(C_WARN) | A_BOLD);
+    if (first > 0)
+    {
+        mvaddch(top + 1, COLS - 1, ACS_UARROW);
+        mvprintw(top + h - 1, 2, " ");
+        addch(ACS_UARROW);
+        printw(" %d older ", first);
+    }
+    if (first + shown < n)
+    {
+        mvaddch(top + h - 2, COLS - 1, ACS_DARROW);
+        mvprintw(top + h - 1, COLS - 16, " ");
+        addch(ACS_DARROW);
+        printw(" %d newer ", n - first - shown);
+    }
+    attroff(COLOR_PAIR(C_WARN) | A_BOLD);
+
+    attron(COLOR_PAIR(C_DIM));
+    mvprintw(top + h - 1, COLS / 2 - 16, " Up Dn PgUp PgDn Home End ");
+    attroff(COLOR_PAIR(C_DIM));
+
+    for (int k = first; k < first + shown; k++)
+    {
+        const Event *e = &d->events[list[k]];
         int y = top + 1 + (k - first);
 
         attron(COLOR_PAIR(C_DIM));
@@ -741,19 +858,19 @@ static void draw(const Dashboard *d)
 
     draw_header(d, r);
 
-    int panel_height = LINES >= 32 ? 16 : 14;
+    int panels = panel_height();
 
     if (r != NULL)
-        draw_panels(d, r, 1, panel_height);
+        draw_panels(d, r, 1, panels);
     else
         mvprintw(3, 2, "%s", d->error[0] ? d->error :
                  "Waiting for telemetry ...");
 
-    draw_events(d, r, 1 + panel_height, LINES - 2 - panel_height);
+    draw_events(d, 1 + panels, LINES - 2 - panels);
 
     attron(COLOR_PAIR(C_DIM));
     mvhline(LINES - 1, 0, ' ', COLS);
-    mvprintw(LINES - 1, 1, "space play/pause  <- -> step  r restart  Home/e start/end  "
+    mvprintw(LINES - 1, 1, "space play/pause  <- -> step  r restart  e end  "
              "+ - speed  q quit");
     if (d->error[0] && r != NULL)
     {
@@ -808,11 +925,12 @@ static bool handle_key(Dashboard *d, int key)
             d->shown = 0;
             d->paused = false;
             break;
-        case KEY_HOME:              /* go to the start, keep play/pause */
-            d->shown = 0;
-            break;
-        case 'e': case 'E': case KEY_END:
+        case 'e': case 'E':         /* last second */
             d->shown = last > 0 ? last : 0;
+            break;
+        case KEY_UP: case KEY_DOWN: case KEY_PPAGE: case KEY_NPAGE:
+        case KEY_HOME: case KEY_END:
+            scroll_log(d, key);     /* the event log only */
             break;
         case '+': case '=':
             if (d->rate < 32)
@@ -822,8 +940,14 @@ static bool handle_key(Dashboard *d, int key)
             if (d->rate > 1)
                 d->rate /= 2;
             break;
+        case KEY_RESIZE:
+            /* ncurses has updated LINES and COLS. Some terminals clear or
+               reflow the window when it is resized, so repaint everything
+               once instead of only what ncurses thinks has changed. */
+            clearok(curscr, TRUE);
+            break;
         default:
-            break; /* KEY_RESIZE: ncurses has updated LINES and COLS */
+            break;
     }
 
     return true;
@@ -836,13 +960,14 @@ static void usage(const char *name)
             "[-o copy.csv] [-- smartev options]\n"
             "       %s -f telemetry.csv [-L run.log] [-r ticks_per_s]\n"
             "  Runs the simulation and shows it live, or replays a file.\n"
-            "  Keys: space, arrows, r, e, + -, q.\n", name, name);
+            "  Keys: space, <- ->, r, e, + -, q; event log: Up, Down,\n"
+            "  PgUp, PgDn, Home, End.\n", name, name);
 }
 
 int main(int argc, char *argv[])
 {
     static Dashboard d = {.telemetry = {.fd = -1}, .log = {.fd = -1},
-                          .rate = 4};
+                          .rate = 4, .follow = true};
     const char *program = "./smartev";
     const char *replay = NULL;
     const char *replay_log = NULL;

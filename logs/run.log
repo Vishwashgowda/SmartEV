@@ -260,5 +260,5 @@ CAN accepted     : 436
 CAN rejected     : 11 (unknown ID 1, length 1, checksum 1, flood 8,
                    not authentic 0, old 0, duplicate 0, invalid value 0, implausible 0)
 V2V dropped      : 1
-Controller       : finished (parent, PID 9728)
-Sensor process   : finished (child, PID 9730)
+Controller       : finished (parent, PID 3138)
+Sensor process   : finished (child, PID 3140)

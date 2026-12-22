@@ -80,8 +80,11 @@ and V2V security and an event log. The simulation itself finishes in a
 fraction of a second, so the dashboard replays it at 4 seconds of drive per
 real second.
 
-Keys: `space` pause or play, `<-` `->` one second back or forward, `Home`/`e`
-start or end, `r` restart, `+` `-` replay speed, `q` or `Ctrl+C` quit. The
+Keys: `space` pause or play, `<-` `->` one second back or forward, `e` last
+second, `r` restart, `+` `-` replay speed, `q` or `Ctrl+C` quit. The event log
+scrolls on its own: `Up`/`Down` one event, `PgUp`/`PgDn` one page, `Home`
+oldest, `End` newest. It follows the newest event until you scroll up, and
+again after `End`; scrolling never changes the replay. The
 terminal must be at least 80 x 24; it can be resized at any time. The full
 log is saved to `logs/run.log` as usual. `build/smartev_tui -f data/telemetry.csv
 -L logs/run.log` replays a saved run without simulating again.
